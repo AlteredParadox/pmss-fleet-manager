@@ -26,6 +26,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"pmss-fleet-manager/internal/collect"
 	"pmss-fleet-manager/internal/store"
@@ -151,6 +152,22 @@ func TestSanitizeDropsWhatATerminalObeys(t *testing.T) {
 	got := sanitize("a\x1b[2Jb\x07c\td\x7fe")
 	if got != "a[2Jbc de" {
 		t.Fatalf("sanitize = %q", got)
+	}
+}
+
+func TestSanitizeReplacesInvalidUTF8(t *testing.T) {
+	for _, in := range []string{
+		"500 boom\x9b" + "2J", // lone C1 byte, invalid UTF-8, no control rune
+		"panic: bad\xff",
+		"\x80\x81",
+	} {
+		got := sanitize(in)
+		if !utf8.ValidString(got) {
+			t.Fatalf("sanitize(%q) = %q, still invalid UTF-8", in, got)
+		}
+		if !strings.ContainsRune(got, utf8.RuneError) {
+			t.Fatalf("sanitize(%q) = %q, no replacement rune", in, got)
+		}
 	}
 }
 

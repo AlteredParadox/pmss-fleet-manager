@@ -42,8 +42,12 @@ func isControl(r rune) bool {
 // the window title of the operator's terminal. Characters are dropped rather
 // than escaped, so a cell's width is the width of what is drawn and the
 // renderer's own escape codes stay the only ones on the wire.
+//
+// Invalid UTF-8 is replaced with U+FFFD rather than passed through: a status
+// line from an HTTP server is raw bytes, and a reader that decodes them to
+// control characters must not see bytes this function never inspected.
 func sanitize(s string) string {
-	if !strings.ContainsFunc(s, isControl) {
+	if utf8.ValidString(s) && !strings.ContainsFunc(s, isControl) {
 		return s
 	}
 	var b strings.Builder
