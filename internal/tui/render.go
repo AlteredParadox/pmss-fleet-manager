@@ -564,11 +564,13 @@ func ratesCell(b collect.BoxState) string {
 }
 
 func ratesDetail(b collect.BoxState) string {
-	out := fmt.Sprintf("up %s, down %s", humanRate(b.Rates.UpBps), humanRate(b.Rates.DownBps))
-	if b.Rates.Source != "" {
-		out += " (" + b.Rates.Source + ")"
+	// A failed poll clears Rates but keeps the rest of the box, so an empty
+	// source is an unknown rate, not an idle client.
+	if b.Rates.Source == "" {
+		return "unknown"
 	}
-	return out
+	return fmt.Sprintf("up %s, down %s (%s)",
+		humanRate(b.Rates.UpBps), humanRate(b.Rates.DownBps), b.Rates.Source)
 }
 
 func cpuDetail(b collect.BoxState) string {
@@ -654,6 +656,17 @@ func clientDetail(b collect.BoxState) string {
 	q := b.Qbt
 	if !q.Enabled {
 		if b.Rt.Enabled {
+			// An unreachable or stopped client has no torrent count to show,
+			// and its Total is zero: say why instead of "0 torrents".
+			switch {
+			case b.Rt.Disabled:
+				return "rtorrent stopped (~/.rtorrentDisable)"
+			case !b.Rt.Reachable:
+				if b.Rt.Error != "" {
+					return "rtorrent not responding: " + b.Rt.Error
+				}
+				return "rtorrent not responding"
+			}
 			return fmt.Sprintf("rtorrent, %d torrents", b.Rt.Total)
 		}
 		return "none enabled"

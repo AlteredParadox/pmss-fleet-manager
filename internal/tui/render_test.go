@@ -305,6 +305,49 @@ func TestHostLineSaysWhenNothingWasPolled(t *testing.T) {
 	}
 }
 
+func TestMissingRateSampleIsNotZero(t *testing.T) {
+	box := collect.BoxState{ID: 1, Name: "luonto"}
+	// A failed poll clears Rates and keeps the box: there is no figure to
+	// show, and "0B/s" would read as an idle client.
+	if got := ratesDetail(box); got != "unknown" {
+		t.Fatalf("ratesDetail with no sample = %q, want unknown", got)
+	}
+	box.Rates = collect.RateState{Source: "qbt"}
+	if got := ratesDetail(box); !strings.Contains(got, "up 0B/s, down 0B/s") {
+		t.Fatalf("a measured idle client shows %q, want zeros", got)
+	}
+}
+
+func TestStoppedOrUnreachableRtIsNotZeroTorrents(t *testing.T) {
+	box := collect.BoxState{ID: 1, Name: "luonto", Qbt: collect.QbtState{Enabled: false}}
+	box.Rt = collect.RtState{Enabled: true, Disabled: true}
+	if got := clientDetail(box); strings.Contains(got, "0 torrents") || !strings.Contains(got, "stopped") {
+		t.Fatalf("a client stopped on purpose shows %q", got)
+	}
+	box.Rt = collect.RtState{Enabled: true, Error: "dial unix: no such file"}
+	if got := clientDetail(box); !strings.Contains(got, "not responding") || strings.Contains(got, "0 torrents") {
+		t.Fatalf("an SCGI failure shows %q", got)
+	}
+	box.Rt = collect.RtState{Enabled: true, Reachable: true, Total: 12}
+	if got := clientDetail(box); !strings.Contains(got, "12 torrents") {
+		t.Fatalf("a reachable client shows %q", got)
+	}
+}
+
+func TestNoColorKeepsTheSelectionVisible(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	if got := sgr(Selected); got != sgrInvert {
+		t.Fatalf("sgr(Selected) under NO_COLOR = %q, want reverse video", got)
+	}
+	if got := sgr(Bad); got != "" {
+		t.Fatalf("sgr(Bad) under NO_COLOR = %q, want no colour", got)
+	}
+	frame := renderFrame(nil, FleetRows(fleetFixture(), nil, 120, 1), nil, 120, 10, 0)
+	if !strings.Contains(frame, sgrInvert) {
+		t.Fatal("the selected row is not distinguishable under NO_COLOR")
+	}
+}
+
 func TestFailedRefreshKeepsTheLastGoodFleet(t *testing.T) {
 	at := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	last := snapshot{fleet: fleetFixture(), alerts: []store.Alert{{ID: 1}}, at: at}

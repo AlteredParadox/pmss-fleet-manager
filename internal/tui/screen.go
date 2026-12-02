@@ -42,8 +42,13 @@ func noColor() bool { return os.Getenv("NO_COLOR") != "" }
 
 func sgr(style Style) string {
 	if noColor() {
-		if style == Bold {
+		// NO_COLOR covers colour only. The selection has to stay visible, so
+		// the row keeps its reverse video and a bold heading stays bold.
+		switch style {
+		case Bold:
 			return sgrBold
+		case Selected:
+			return sgrInvert
 		}
 		return ""
 	}
