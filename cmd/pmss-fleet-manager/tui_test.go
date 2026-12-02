@@ -45,7 +45,9 @@ func dashboardStub(t *testing.T) *httptest.Server {
 				map[string]any{"id": 1, "box_id": 1, "severity": "warn", "title": "luonto — qbt down", "active": true},
 			})
 		case "/api/boxes/1":
-			_ = json.NewEncoder(w).Encode(map[string]any{"box": map[string]any{"id": 1}, "state": luonto})
+			detail := luonto
+			detail.Plan = "Dragon-R 4T" // only the detail carries it
+			_ = json.NewEncoder(w).Encode(map[string]any{"box": map[string]any{"id": 1}, "state": detail})
 		default:
 			http.NotFound(w, r)
 		}
@@ -144,6 +146,9 @@ func TestTUICmdPrintsOneBoxAsJSON(t *testing.T) {
 	if doc.Box == nil || doc.Box.Name != "luonto" || doc.Box.ID != 1 {
 		t.Fatalf("box = %+v", doc.Box)
 	}
+	if doc.Box.Plan != "Dragon-R 4T" {
+		t.Fatalf("the detail was not used: %+v", doc.Box)
+	}
 	// The box document carries its own alerts, not the fleet's.
 	if len(doc.Alerts) != 1 {
 		t.Fatalf("box alerts = %+v", doc.Alerts)
@@ -211,5 +216,47 @@ func TestTUICmdJSONReportsAFailedAlertRead(t *testing.T) {
 	}
 	if len(doc.Alerts) != 0 {
 		t.Fatalf("alerts = %+v, want empty", doc.Alerts)
+	}
+}
+
+func TestTUICmdJSONKeepsAnUnpolledBoxIdentifiable(t *testing.T) {
+	// The dashboard answers 200 with an empty state until the first poll;
+	// the document must still say which box was asked for.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/state":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"boxes": []collect.BoxState{{
+					ID: 4, Name: "homebase", Host: "le2.example", User: "vasilves",
+					Status: "pending", Enabled: true, Rev: 12,
+				}},
+				"rev": 12,
+			})
+		case "/api/alerts":
+			_ = json.NewEncoder(w).Encode([]any{})
+		case "/api/boxes/4":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"box":   map[string]any{"id": 4},
+				"state": collect.BoxState{},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	if code := tuiCmd([]string{"-api", srv.URL, "-json", "-box", "homebase"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d, stderr: %s", code, errOut.String())
+	}
+	var doc jsonOutput
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("not JSON: %v", err)
+	}
+	if doc.Box == nil {
+		t.Fatal("no box in the document")
+	}
+	if doc.Box.ID != 4 || doc.Box.Name != "homebase" || doc.Box.Status != "pending" {
+		t.Fatalf("the box lost its identity: %+v", doc.Box)
 	}
 }

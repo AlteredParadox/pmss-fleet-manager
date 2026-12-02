@@ -137,6 +137,18 @@ func runJSON(ctx context.Context, c *Client, opts Options) error {
 		if err != nil {
 			return err
 		}
+		if box.ID == 0 {
+			// The dashboard answers 200 with an empty state for a box it has
+			// not polled yet. Its own identity is still in the fleet row, and
+			// a document with id 0 and no name would be a worse answer than
+			// the status "pending" the row already carries.
+			for _, row := range snap.fleet.Boxes {
+				if row.ID == id {
+					box = row
+					break
+				}
+			}
+		}
 		doc.Box = &box
 		// A box document carries its own alerts: the fleet-wide list would
 		// bury them under every other box's.

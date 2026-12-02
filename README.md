@@ -331,9 +331,12 @@ of the same read-only client: no terminal codes, no writes, and
 `encoding/json` escapes control characters, so an agent gets the fields the web
 page has without a `curl` next to the binary. A box document carries that
 box's alerts, not the fleet's, and a failed alert read is reported as
-`alerts_error` rather than an empty list. A document that printed exits 0 even
-then, so a caller can read the field instead of treating the answer as lost;
-`-once` has no such field and exits 3 for the same condition.
+`alerts_error` rather than an empty list. A box the dashboard has not polled
+yet has no state of its own; the document then carries the fleet row, so
+`id`, `name` and `status` (`pending`) still say which box was asked for. A
+document that printed exits 0 even then, so a caller can read the field
+instead of treating the answer as lost; `-once` has no such field and exits 3
+for the same condition.
 
 A login is only sent over `https://`, or to `127.0.0.1` / `localhost`: over
 cleartext to another machine the password is on the wire, so the client refuses
