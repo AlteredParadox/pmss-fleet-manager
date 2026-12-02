@@ -114,7 +114,8 @@ type jsonDoc struct {
 // runJSON prints one document. It is the third face of the same collector,
 // and the only one meant for another program: no terminal codes, no styling,
 // no writes. encoding/json escapes C0; C1, DEL and bidi overrides reach the
-// caller unescaped, as the API sent them, so printing needs Clean.
+// caller unescaped, as the API sent them, so printing the document to a
+// terminal needs those removed first.
 func runJSON(ctx context.Context, c *Client, opts Options) error {
 	out := opts.Out
 	if out == nil {

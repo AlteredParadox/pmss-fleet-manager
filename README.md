@@ -328,10 +328,9 @@ last error.
 `-json` prints the structures the screen is built from (`fleet` and `alerts`,
 or `box` when `-box` names one by name or id) and exits. It is the third face
 of the same read-only client: no terminal codes, no writes, and
-`encoding/json` escapes C0 (ESC, tab, CR), while `sanitize` only guards the
-screen. C1, DEL and the bidi overrides come through unescaped on purpose: the
-document copies the API's own fields, so a program that prints it to a terminal
-should pass the text through `Clean` first. An agent gets the fields the web
+`encoding/json` escapes C0 (ESC, tab, CR). C1, DEL and the bidi overrides come
+through as the API sent them, so a program that prints the document to a
+terminal should strip or escape those first. An agent gets the fields the web
 page has without a `curl` next to the binary. A box document carries that
 box's alerts, not the fleet's, and a failed alert read is reported as
 `alerts_error` rather than an empty list, which is also how a caller should
@@ -345,8 +344,8 @@ for the same condition.
 Two limits of `-box` are worth knowing. The fleet-wide alert list stops at 200
 rows, so a box document can miss alerts past that cap, and `alerts_error` is
 the only sign of a failed read. A name that matches more than one box resolves
-to the first one listed, and a name that is all digits can shadow the box with
-that id; use the id to be sure.
+to the first one listed, and a name that is all digits shadows the box with that
+id, since `-box` tries names before ids and no value forces the id lookup.
 
 A login is only sent over `https://`, or to `127.0.0.1` / `localhost`: over
 cleartext to another machine the password is on the wire, so the client refuses
