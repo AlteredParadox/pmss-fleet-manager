@@ -298,7 +298,9 @@ func TestStatusTextIsSanitized(t *testing.T) {
 	}
 }
 
-func TestJSONOutputEscapesControlCharacters(t *testing.T) {
+func TestJSONOutputEscapesC0(t *testing.T) {
+	// Only C0 is escaped; C1 inside a name reaches the document, which is
+	// why the README points a terminal-bound caller at Clean.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/state":

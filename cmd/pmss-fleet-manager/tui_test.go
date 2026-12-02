@@ -260,3 +260,42 @@ func TestTUICmdJSONKeepsAnUnpolledBoxIdentifiable(t *testing.T) {
 		t.Fatalf("the box lost its identity: %+v", doc.Box)
 	}
 }
+
+func TestTUICmdJSONDoesNotNameAnotherBox(t *testing.T) {
+	// A detail answer for a different box must not stand in for the one the
+	// caller asked for, the same rule the interactive page follows.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/state":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"boxes": []collect.BoxState{{
+					ID: 4, Name: "homebase", Host: "le2.example", User: "vasilves",
+					Status: "online", Enabled: true, Rev: 12,
+				}},
+				"rev": 12,
+			})
+		case "/api/alerts":
+			_ = json.NewEncoder(w).Encode([]any{})
+		case "/api/boxes/4":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"box":   map[string]any{"id": 9},
+				"state": collect.BoxState{ID: 9, Name: "somewhere-else", Status: "online"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	if code := tuiCmd([]string{"-api", srv.URL, "-json", "-box", "homebase"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d, stderr: %s", code, errOut.String())
+	}
+	var doc jsonOutput
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("not JSON: %v", err)
+	}
+	if doc.Box == nil || doc.Box.ID != 4 || doc.Box.Name != "homebase" {
+		t.Fatalf("the document named the wrong box: %+v", doc.Box)
+	}
+}

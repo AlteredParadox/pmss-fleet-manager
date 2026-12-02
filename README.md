@@ -328,15 +328,25 @@ last error.
 `-json` prints the structures the screen is built from (`fleet` and `alerts`,
 or `box` when `-box` names one by name or id) and exits. It is the third face
 of the same read-only client: no terminal codes, no writes, and
-`encoding/json` escapes control characters, so an agent gets the fields the web
+`encoding/json` escapes C0 (ESC, tab, CR), while `sanitize` only guards the
+screen. C1, DEL and the bidi overrides come through unescaped on purpose: the
+document copies the API's own fields, so a program that prints it to a terminal
+should pass the text through `Clean` first. An agent gets the fields the web
 page has without a `curl` next to the binary. A box document carries that
 box's alerts, not the fleet's, and a failed alert read is reported as
-`alerts_error` rather than an empty list. A box the dashboard has not polled
-yet has no state of its own; the document then carries the fleet row, so
+`alerts_error` rather than an empty list, which is also how a caller should
+check `alerts`, since `null` and `[]` both appear. A box the dashboard has not
+polled yet has no state of its own; the document then carries the fleet row, so
 `id`, `name` and `status` (`pending`) still say which box was asked for. A
 document that printed exits 0 even then, so a caller can read the field
 instead of treating the answer as lost; `-once` has no such field and exits 3
 for the same condition.
+
+Two limits of `-box` are worth knowing. The fleet-wide alert list stops at 200
+rows, so a box document can miss alerts past that cap, and `alerts_error` is
+the only sign of a failed read. A name that matches more than one box resolves
+to the first one listed, and a name that is all digits can shadow the box with
+that id; use the id to be sure.
 
 A login is only sent over `https://`, or to `127.0.0.1` / `localhost`: over
 cleartext to another machine the password is on the wire, so the client refuses

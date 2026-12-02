@@ -113,8 +113,8 @@ type jsonDoc struct {
 
 // runJSON prints one document. It is the third face of the same collector,
 // and the only one meant for another program: no terminal codes, no styling,
-// no writes. encoding/json escapes control characters, so a box name cannot
-// reach the caller as a byte a terminal would obey.
+// no writes. encoding/json escapes C0; C1, DEL and bidi overrides reach the
+// caller unescaped, as the API sent them, so printing needs Clean.
 func runJSON(ctx context.Context, c *Client, opts Options) error {
 	out := opts.Out
 	if out == nil {
@@ -137,11 +137,12 @@ func runJSON(ctx context.Context, c *Client, opts Options) error {
 		if err != nil {
 			return err
 		}
-		if box.ID == 0 {
-			// The dashboard answers 200 with an empty state for a box it has
-			// not polled yet. Its own identity is still in the fleet row, and
-			// a document with id 0 and no name would be a worse answer than
-			// the status "pending" the row already carries.
+		// The dashboard answers 200 with an empty state for a box it has
+		// not polled yet, and the interactive page ignores an answer for
+		// another box. The fleet row keeps the identity either way, where
+		// a document with id 0 and no name would be a worse answer than
+		// the status "pending" the row already carries.
+		if box.ID != id {
 			for _, row := range snap.fleet.Boxes {
 				if row.ID == id {
 					box = row
