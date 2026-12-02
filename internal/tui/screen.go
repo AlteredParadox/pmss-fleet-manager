@@ -64,10 +64,12 @@ func sgr(style Style) string {
 	return ""
 }
 
-// drawFrame paints a fixed header, a scrolling body and a fixed footer. Only
-// the body moves with the offset, so the column headings stay on screen when a
-// long fleet scrolls, and the help line cannot be lost at the bottom.
-func drawFrame(top, body, bottom []Line, width, height, offset int) {
+// renderFrame builds the bytes for one screen. The order inside a row is
+// deliberate: position the cursor, clear the row, then write. Clearing after
+// the text would run the erase from the last column, where a terminal that
+// just filled it holds a pending wrap, and the erase would take the character
+// back, which cut the last digit of the clock in the header.
+func renderFrame(top, body, bottom []Line, width, height, offset int) string {
 	if height < len(top)+len(bottom)+1 {
 		// Too small for both: keep the body and the footer, drop the header.
 		top = nil
@@ -80,7 +82,7 @@ func drawFrame(top, body, bottom []Line, width, height, offset int) {
 	b.WriteString("\x1b[H")
 	row := 0
 	paint := func(line Line) {
-		fmt.Fprintf(&b, "\x1b[%d;1H", row+1)
+		fmt.Fprintf(&b, "\x1b[%d;1H\x1b[K", row+1)
 		remaining := width
 		for _, cell := range line.Cells {
 			if remaining <= 0 {
@@ -94,7 +96,6 @@ func drawFrame(top, body, bottom []Line, width, height, offset int) {
 			b.WriteString(sgrReset)
 			remaining -= runeLen(text)
 		}
-		b.WriteString("\x1b[K")
 		row++
 	}
 	for _, line := range top {
@@ -113,23 +114,13 @@ func drawFrame(top, body, bottom []Line, width, height, offset int) {
 		if row >= height {
 			break
 		}
-		fmt.Fprintf(&b, "\x1b[%d;1H", row+1)
-		remaining := width
-		for _, cell := range line.Cells {
-			if remaining <= 0 {
-				break
-			}
-			if code := sgr(cell.Style); code != "" {
-				b.WriteString(code)
-			}
-			text := truncate(cell.Text, remaining)
-			b.WriteString(text)
-			b.WriteString(sgrReset)
-			remaining -= runeLen(text)
-		}
-		b.WriteString("\x1b[K")
-		row++
+		paint(line)
 	}
-	b.WriteString("\x1b[J")
-	_, _ = os.Stdout.WriteString(b.String())
+	// No erase-below: every row up to height is painted above, and an erase
+	// here would run from wherever the last row stopped.
+	return b.String()
+}
+
+func drawFrame(top, body, bottom []Line, width, height, offset int) {
+	_, _ = os.Stdout.WriteString(renderFrame(top, body, bottom, width, height, offset))
 }

@@ -281,3 +281,28 @@ func TestDetailWithNoStateKeepsTheSummary(t *testing.T) {
 		t.Fatalf("a zero state replaced the page: %+v", page.box)
 	}
 }
+
+func TestFrameClearsBeforeWriting(t *testing.T) {
+	now := time.Date(2026, 12, 2, 15, 4, 5, 0, time.UTC)
+	lines := FleetScreen(fleetFixture(), nil, nil, 80, now, 0)
+	frame := renderFrame(nil, lines, nil, 80, 12, 0)
+
+	// The header right-aligns the clock in the last column. Clearing after
+	// the text would run from that column, where the terminal holds a pending
+	// wrap, and take the last digit back: the screen showed 15:04:0.
+	for i := 0; ; {
+		j := strings.Index(frame[i:], "\x1b[K")
+		if j < 0 {
+			break
+		}
+		pos := i + j
+		if pos == 0 || frame[pos-1] != 'H' {
+			t.Fatalf("an erase at byte %d follows text instead of a cursor move", pos)
+		}
+		i = pos + len("\x1b[K")
+	}
+
+	if !strings.Contains(frame, now.Format("15:04:05")) {
+		t.Fatalf("the clock is not in the frame:\n%q", frame)
+	}
+}
