@@ -298,6 +298,8 @@ Flags, or the matching environment variables `PMSS_LISTEN`, `PMSS_DATA`,
 
 ### TUI
 
+![Terminal fleet view: five boxes with status, disk, traffic, iowait, CPU/RAM, rates and alerts](/AlteredParadox/pmss-fleet-manager/raw/main/docs/screenshot-tui.png)
+
 `pmss-fleet-manager tui` draws the fleet in the terminal. It is a **read-only
 client of the running dashboard's own API**: the same numbers as the web page,
 no second poller, and nothing new that holds the boxes' credentials.
