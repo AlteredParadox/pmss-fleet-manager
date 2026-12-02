@@ -29,18 +29,23 @@ import (
 
 func dashboardStub(t *testing.T) *httptest.Server {
 	t.Helper()
+	luonto := collect.BoxState{
+		ID: 1, Name: "luonto", Status: "online", Enabled: true,
+		Disk: collect.DiskState{OK: true, UsedBytes: 6 << 40, QuotaBytes: 30 << 40, Pct: 20},
+	}
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/state":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"boxes": []collect.BoxState{{
-					ID: 1, Name: "luonto", Status: "online", Enabled: true,
-					Disk: collect.DiskState{OK: true, UsedBytes: 6 << 40, QuotaBytes: 30 << 40, Pct: 20},
-				}},
-				"rev": 7,
+				"boxes": []collect.BoxState{luonto},
+				"rev":   7,
 			})
 		case "/api/alerts":
-			_ = json.NewEncoder(w).Encode([]any{})
+			_ = json.NewEncoder(w).Encode([]any{
+				map[string]any{"id": 1, "box_id": 1, "severity": "warn", "title": "luonto — qbt down", "active": true},
+			})
+		case "/api/boxes/1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"box": map[string]any{"id": 1}, "state": luonto})
 		default:
 			http.NotFound(w, r)
 		}
@@ -83,5 +88,128 @@ func TestTUICmdRejectsBadFlags(t *testing.T) {
 	}
 	if code := tuiCmd([]string{"-auth", "me:pw", "-auth-file", "/tmp/x"}, &out, &errOut); code != 2 {
 		t.Fatalf("both logins: exit %d, want 2", code)
+	}
+}
+
+type jsonOutput struct {
+	Fleet *struct {
+		Rev   uint64             `json:"rev"`
+		Boxes []collect.BoxState `json:"boxes"`
+	} `json:"fleet"`
+	Box    *collect.BoxState `json:"box"`
+	Alerts []struct {
+		Title string `json:"title"`
+	} `json:"alerts"`
+	AlertsError string `json:"alerts_error"`
+}
+
+func TestTUICmdPrintsJSON(t *testing.T) {
+	srv := dashboardStub(t)
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	if code := tuiCmd([]string{"-api", srv.URL, "-json"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d, stderr: %s", code, errOut.String())
+	}
+	var doc jsonOutput
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out.String())
+	}
+	if doc.Fleet == nil || len(doc.Fleet.Boxes) != 1 || doc.Fleet.Rev != 7 {
+		t.Fatalf("fleet = %+v", doc.Fleet)
+	}
+	if doc.Box != nil {
+		t.Errorf("the fleet document carries a box: %+v", doc.Box)
+	}
+	if len(doc.Alerts) != 1 {
+		t.Fatalf("alerts = %+v", doc.Alerts)
+	}
+}
+
+func TestTUICmdPrintsOneBoxAsJSON(t *testing.T) {
+	srv := dashboardStub(t)
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	if code := tuiCmd([]string{"-api", srv.URL, "-json", "-box", "Luonto"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d, stderr: %s", code, errOut.String())
+	}
+	var doc jsonOutput
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("not JSON: %v", err)
+	}
+	if doc.Fleet != nil {
+		t.Errorf("the box document carries the fleet")
+	}
+	if doc.Box == nil || doc.Box.Name != "luonto" || doc.Box.ID != 1 {
+		t.Fatalf("box = %+v", doc.Box)
+	}
+	// The box document carries its own alerts, not the fleet's.
+	if len(doc.Alerts) != 1 {
+		t.Fatalf("box alerts = %+v", doc.Alerts)
+	}
+}
+
+func TestTUICmdJSONRejectsAnUnknownBox(t *testing.T) {
+	srv := dashboardStub(t)
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	if code := tuiCmd([]string{"-api", srv.URL, "-json", "-box", "nope"}, &out, &errOut); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if !strings.Contains(errOut.String(), "no box named") {
+		t.Errorf("stderr = %q", errOut.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("it printed a document anyway: %q", out.String())
+	}
+}
+
+func TestTUICmdJSONFlagsMustAgree(t *testing.T) {
+	var out, errOut bytes.Buffer
+	for _, args := range [][]string{
+		{"-box", "luonto"}, // needs -json
+		{"-json", "-once"}, // two print modes
+	} {
+		if code := tuiCmd(args, &out, &errOut); code != 2 {
+			t.Errorf("%v: exit %d, want 2", args, code)
+		}
+	}
+}
+
+func TestTUICmdJSONReportsAFailedAlertRead(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/state":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"boxes": []collect.BoxState{{ID: 1, Name: "luonto", Status: "online", Enabled: true}},
+				"rev":   3,
+			})
+		case "/api/alerts":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"alerts table locked"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	if code := tuiCmd([]string{"-api", srv.URL, "-json"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d, stderr: %s", code, errOut.String())
+	}
+	var doc jsonOutput
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("not JSON: %v", err)
+	}
+	if doc.Fleet == nil || len(doc.Fleet.Boxes) != 1 {
+		t.Fatalf("the fleet was lost: %+v", doc.Fleet)
+	}
+	if !strings.Contains(doc.AlertsError, "alerts table locked") {
+		t.Fatalf("alerts_error = %q", doc.AlertsError)
+	}
+	if len(doc.Alerts) != 0 {
+		t.Fatalf("alerts = %+v, want empty", doc.Alerts)
 	}
 }

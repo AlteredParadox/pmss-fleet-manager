@@ -18,6 +18,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,7 +38,9 @@ type Options struct {
 	Login   string        // user:password, empty when the dashboard has no -auth
 	Refresh time.Duration // how often to read the API
 	Once    bool          // print one screen as plain text and exit
-	Out     io.Writer     // where -once writes; nil means os.Stdout
+	JSON    bool          // print the decoded structures as JSON and exit
+	Box     string        // with JSON: one box by name or id
+	Out     io.Writer     // where the print modes write; nil means os.Stdout
 }
 
 // AlertsUnavailable says -once printed the table but not the alerts. The
@@ -76,6 +79,9 @@ func Run(ctx context.Context, opts Options) error {
 	if out == nil {
 		out = os.Stdout
 	}
+	if opts.JSON {
+		return runJSON(ctx, client, opts)
+	}
 	if opts.Once || !isTerminal(os.Stdout) || !isTerminal(os.Stdin) {
 		snap, err := fetch(ctx, client, 0)
 		if err != nil {
@@ -92,6 +98,85 @@ func Run(ctx context.Context, opts Options) error {
 		return nil
 	}
 	return runInteractive(ctx, client, opts)
+}
+
+// jsonDoc is what -json prints: the structures the screen was built from,
+// already decoded, with the alert read's failure beside them rather than a
+// silent empty list. It is a copy of the API's own answer, so a script gets
+// the same fields the web page does.
+type jsonDoc struct {
+	Fleet       *Fleet            `json:"fleet,omitempty"`
+	Box         *collect.BoxState `json:"box,omitempty"`
+	Alerts      []store.Alert     `json:"alerts"`
+	AlertsError string            `json:"alerts_error,omitempty"`
+}
+
+// runJSON prints one document. It is the third face of the same collector,
+// and the only one meant for another program: no terminal codes, no styling,
+// no writes. encoding/json escapes control characters, so a box name cannot
+// reach the caller as a byte a terminal would obey.
+func runJSON(ctx context.Context, c *Client, opts Options) error {
+	out := opts.Out
+	if out == nil {
+		out = os.Stdout
+	}
+	snap, err := fetch(ctx, c, 0)
+	if err != nil {
+		return err
+	}
+	doc := jsonDoc{Alerts: snap.alerts}
+	if snap.alertsErr != nil {
+		doc.AlertsError = snap.alertsErr.Error()
+	}
+	if opts.Box != "" {
+		id, err := resolveBox(snap.fleet, opts.Box)
+		if err != nil {
+			return err
+		}
+		box, err := c.Box(ctx, id)
+		if err != nil {
+			return err
+		}
+		doc.Box = &box
+		// A box document carries its own alerts: the fleet-wide list would
+		// bury them under every other box's.
+		doc.Alerts = alertsOf(snap.alerts, id)
+	} else {
+		fleet := snap.fleet
+		doc.Fleet = &fleet
+	}
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(doc)
+}
+
+// alertsOf keeps the alerts of one box, open and resolved alike: the caller
+// can sort them out, but it should not have to filter the fleet first.
+func alertsOf(alerts []store.Alert, id int64) []store.Alert {
+	out := make([]store.Alert, 0, len(alerts))
+	for _, a := range alerts {
+		if a.BoxID == id {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// resolveBox takes a name from the fleet, or a numeric id.
+func resolveBox(f Fleet, want string) (int64, error) {
+	for _, b := range f.Boxes {
+		if strings.EqualFold(b.Name, want) {
+			return b.ID, nil
+		}
+	}
+	if id, err := strconv.ParseInt(want, 10, 64); err == nil {
+		for _, b := range f.Boxes {
+			if b.ID == id {
+				return id, nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("no box named %q in this fleet", want)
 }
 
 // fetch reads one snapshot. A boxID above zero also reads that box's detail.

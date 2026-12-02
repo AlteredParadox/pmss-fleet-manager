@@ -309,6 +309,8 @@ no second poller, and nothing new that holds the boxes' credentials.
 ./pmss-fleet-manager tui                                   # 127.0.0.1:8080
 ./pmss-fleet-manager tui -api https://nas:8080 -auth-file ~/.config/pmss-fleet-manager/api-auth
 ./pmss-fleet-manager tui -once                             # one screen, no terminal
+./pmss-fleet-manager tui -json                             # the fleet, for a script
+./pmss-fleet-manager tui -json -box luonto                 # one box's detail
 ```
 
 `j`/`k` or the arrows move, `enter` opens a box, `b` goes back, `r` refreshes,
@@ -322,6 +324,16 @@ what the screen is for, and a narrow terminal loses the rates and the torrent
 count first. The detail page reads `GET /api/boxes/{id}` for the same box, so
 it shows what the dashboard has, including the plan, the traffic window and the
 last error.
+
+`-json` prints the structures the screen is built from (`fleet` and `alerts`,
+or `box` when `-box` names one by name or id) and exits. It is the third face
+of the same read-only client: no terminal codes, no writes, and
+`encoding/json` escapes control characters, so an agent gets the fields the web
+page has without a `curl` next to the binary. A box document carries that
+box's alerts, not the fleet's, and a failed alert read is reported as
+`alerts_error` rather than an empty list. A document that printed exits 0 even
+then, so a caller can read the field instead of treating the answer as lost;
+`-once` has no such field and exits 3 for the same condition.
 
 A login is only sent over `https://`, or to `127.0.0.1` / `localhost`: over
 cleartext to another machine the password is on the wire, so the client refuses

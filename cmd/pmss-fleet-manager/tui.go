@@ -34,8 +34,10 @@ import (
 // dashboard, not a second poller: one source of truth, and nothing new holds
 // the boxes' credentials.
 //
-// Exit codes: 0 the screen printed, 1 nothing could be fetched, 2 bad usage,
-// 3 -once printed the table but not the alerts.
+// Exit codes: 0 the screen or the document printed, 1 nothing could be
+// fetched, 2 bad usage, 3 -once printed the table but not the alerts. -json
+// exits 0 when it printed a document: a failed alert read is a field inside
+// it, which a caller can test without treating the answer as a failure.
 func tuiCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -44,11 +46,21 @@ func tuiCmd(args []string, stdout, stderr io.Writer) int {
 	authFile := fs.String("auth-file", "", "file holding that login as user:password, e.g. a container secret; same https-or-loopback rule")
 	refresh := fs.Duration("refresh", 5*time.Second, "how often to read the dashboard")
 	once := fs.Bool("once", false, "print one screen as plain text and exit; implied when stdout is not a terminal")
+	jsonOut := fs.Bool("json", false, "print the decoded fleet as JSON and exit, for a script or an agent")
+	box := fs.String("box", "", "with -json: one box by name or id, printed as its detail document")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "tui: unexpected argument %q\n", fs.Arg(0))
+		return 2
+	}
+	if *box != "" && !*jsonOut {
+		fmt.Fprintln(stderr, "tui: -box selects a box inside -json; without it, open it with enter")
+		return 2
+	}
+	if *jsonOut && *once {
+		fmt.Fprintln(stderr, "tui: -once is plain text; -json already prints and exits, drop one")
 		return 2
 	}
 
@@ -70,6 +82,8 @@ func tuiCmd(args []string, stdout, stderr io.Writer) int {
 		Login:   login,
 		Refresh: *refresh,
 		Once:    *once,
+		JSON:    *jsonOut,
+		Box:     *box,
 		Out:     stdout,
 	})
 	switch {

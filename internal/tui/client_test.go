@@ -17,6 +17,7 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -294,5 +295,36 @@ func TestStatusTextIsSanitized(t *testing.T) {
 		if r < 0x20 || r == 0x7f {
 			t.Fatalf("the error carries a control character: %q", err.Error())
 		}
+	}
+}
+
+func TestJSONOutputEscapesControlCharacters(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/state":
+			_ = json.NewEncoder(w).Encode(Fleet{Rev: 1, Boxes: []collect.BoxState{{
+				ID: 1, Name: "box\x1b[2Jname", Status: "online", Enabled: true,
+			}}})
+		case "/api/alerts":
+			_ = json.NewEncoder(w).Encode([]store.Alert{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := New(srv.URL, "")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	var buf bytes.Buffer
+	if err := runJSON(context.Background(), client, Options{JSON: true, Out: &buf}); err != nil {
+		t.Fatalf("runJSON: %v", err)
+	}
+	if bytes.ContainsRune(buf.Bytes(), 0x1b) {
+		t.Fatalf("the document carries a raw escape: %q", buf.String())
+	}
+	if !strings.Contains(buf.String(), `\u001b`) {
+		t.Fatalf("the escape was dropped rather than encoded: %q", buf.String())
 	}
 }
