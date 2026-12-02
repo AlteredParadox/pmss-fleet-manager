@@ -53,13 +53,21 @@ type Client struct {
 func New(base, login string) (*Client, error) {
 	u, err := url.Parse(strings.TrimRight(base, "/"))
 	if err != nil {
-		return nil, fmt.Errorf("api address %q: %w", base, err)
+		// url.Parse quotes its input back, and an address can carry a
+		// password in its userinfo: say what is wrong without echoing it.
+		return nil, errors.New("api address is not a valid URL")
+	}
+	if u.User != nil {
+		// Go's client turns userinfo into a Basic Auth header by itself, so
+		// an address is another way to send a login. Keep it in the flags,
+		// where the https-or-loopback rule applies.
+		return nil, errors.New("the api address must not embed credentials; use -auth or -auth-file")
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("api address %q must start with http:// or https://", base)
+		return nil, fmt.Errorf("api address must start with http:// or https://, not %q", u.Scheme)
 	}
 	if u.Host == "" {
-		return nil, fmt.Errorf("api address %q has no host", base)
+		return nil, errors.New("api address has no host")
 	}
 	if login != "" && u.Scheme != "https" && !isLoopback(u.Hostname()) {
 		// Basic auth is a header: over cleartext to another machine it is the

@@ -19,7 +19,6 @@
 package tui
 
 import (
-	"io"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -68,29 +67,4 @@ func termSize(f *os.File) (width, height int) {
 		return 80, 24
 	}
 	return int(ws.Col), int(ws.Row)
-}
-
-func readKey(f *os.File) (byte, error) {
-	buf := make([]byte, 1)
-	if _, err := io.ReadFull(f, buf); err != nil {
-		return 0, err
-	}
-	if buf[0] != 0x1b {
-		return buf[0], nil
-	}
-	poll := []unix.PollFd{{Fd: int32(f.Fd()), Events: unix.POLLIN}}
-	if n, err := unix.Poll(poll, 40); err != nil || n == 0 {
-		return 0, nil
-	}
-	seq := make([]byte, 2)
-	if _, err := io.ReadFull(f, seq); err != nil {
-		return 0, nil
-	}
-	switch string(seq) {
-	case "[A":
-		return 'k', nil
-	case "[B":
-		return 'j', nil
-	}
-	return 0, nil
 }

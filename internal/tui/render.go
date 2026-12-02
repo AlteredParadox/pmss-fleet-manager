@@ -83,7 +83,9 @@ var fleetColumns = []column{
 	{"DISK", 16, 1, diskCell},
 	{"TRAFFIC", 14, 1, trafficCell},
 	{"IO", 6, 3, func(b collect.BoxState) string {
-		if !hasData(b) {
+		// The poller only fills this with two /proc/stat readings, so an
+		// unframed poll is unknown, not a healthy zero.
+		if !hasData(b) || !b.HostSys.CPUOK {
 			return "-"
 		}
 		return fmt.Sprintf("%.1f%%", b.HostSys.CPUIOWaitPct)
@@ -116,11 +118,21 @@ var fleetColumns = []column{
 // FleetScreen renders the table and the alert panel under it, as one block.
 // -once and the tests use this; the interactive screen composes the same
 // pieces around a scrolling body, so its column headings stay on screen.
-func FleetScreen(f Fleet, alerts []store.Alert, width int, now time.Time, selected int) []Line {
+func FleetScreen(f Fleet, alerts []store.Alert, alertsErr error, width int, now time.Time, selected int) []Line {
 	lines := []Line{L(fleetHeader(f, width, now), Bold), {}, fleetHead(width)}
 	lines = append(lines, FleetRows(f, alerts, width, selected)...)
 	lines = append(lines, Line{})
-	return append(lines, alertLines(alerts, f, width, 8)...)
+	return append(lines, alertPanel(alerts, f, width, 8, alertsErr)...)
+}
+
+// alertPanel is the alert list, or the reason there is none. A failed read
+// must not print "no active alerts": that is a healthy state, not a missing
+// answer.
+func alertPanel(alerts []store.Alert, f Fleet, width, limit int, err error) []Line {
+	if err != nil {
+		return []Line{L("alerts unavailable: "+err.Error(), Bad)}
+	}
+	return alertLines(alerts, f, width, limit)
 }
 
 // fleetHead is the column heading row for the width.
@@ -561,7 +573,7 @@ func cpuDetail(b collect.BoxState) string {
 	if b.CPU.HostCPUs > 0 {
 		out += fmt.Sprintf(", host %.0f%% busy of %d", b.CPU.HostPct, b.CPU.HostCPUs)
 	}
-	if b.HostSys.CPUIOWaitPct > 0 {
+	if b.HostSys.CPUOK {
 		out += fmt.Sprintf(", iowait %.1f%%", b.HostSys.CPUIOWaitPct)
 	}
 	return out
@@ -599,6 +611,9 @@ func ramStyle(r collect.RAMState) Style {
 
 func hostDetail(b collect.BoxState) string {
 	h := b.HostSys
+	if b.LastPoll.IsZero() && h.NCPU == 0 {
+		return "not polled yet"
+	}
 	out := fmt.Sprintf("load %.1f %.1f %.1f", h.Load1, h.Load5, h.Load15)
 	if h.NCPU > 0 {
 		out += fmt.Sprintf(" on %d cores", h.NCPU)

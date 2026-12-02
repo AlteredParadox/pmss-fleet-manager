@@ -239,3 +239,22 @@ func TestServerErrorIsSanitized(t *testing.T) {
 		}
 	}
 }
+
+func TestAPIAddressRejectsEmbeddedCredentials(t *testing.T) {
+	// Go's http.Client turns URL userinfo into a Basic Auth header, so an
+	// address is another way to send a login, outside the https-or-loopback
+	// rule. It must be refused, and never echoed: the URL holds the password.
+	for _, bad := range []string{
+		"http://user:s3cret@127.0.0.1:8080",
+		"https://user:s3cret@box.example:8080",
+		"http://user:s3cret@[::1",
+	} {
+		_, err := New(bad, "")
+		if err == nil {
+			t.Fatalf("New(%q) accepted credentials in the address", bad)
+		}
+		if strings.Contains(err.Error(), "s3cret") {
+			t.Fatalf("the error repeats the password: %v", err)
+		}
+	}
+}

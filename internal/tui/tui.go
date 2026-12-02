@@ -43,13 +43,16 @@ type Options struct {
 // when a refresh fails, with the error beside them: a dashboard that goes away
 // must not make the boxes look empty.
 type snapshot struct {
-	fleet  Fleet
-	alerts []store.Alert
-	box    collect.BoxState
-	boxID  int64 // which box the detail is for, 0 when none was asked
-	boxErr error // the detail failed; the fleet half may still be fine
-	err    error
-	at     time.Time
+	fleet     Fleet
+	fleetOK   bool // the fleet read succeeded; a failure keeps the last good one
+	alerts    []store.Alert
+	alertsOK  bool // the alert read succeeded and its result replaces the last
+	alertsErr error
+	box       collect.BoxState
+	boxID     int64 // which box the detail is for, 0 when none was asked
+	boxErr    error // the detail failed; the fleet half may still be fine
+	err       error
+	at        time.Time
 }
 
 // Run draws the fleet until the context ends or the user quits.
@@ -77,7 +80,7 @@ func Run(ctx context.Context, opts Options) error {
 		if cols, err := strconv.Atoi(os.Getenv("COLUMNS")); err == nil && cols >= 40 {
 			width = cols
 		}
-		_, _ = io.WriteString(out, PlainText(FleetScreen(snap.fleet, snap.alerts, width, snap.at, 0)))
+		_, _ = io.WriteString(out, PlainText(FleetScreen(snap.fleet, snap.alerts, snap.alertsErr, width, snap.at, 0)))
 		return nil
 	}
 	return runInteractive(ctx, client, opts)
@@ -88,14 +91,12 @@ func fetch(ctx context.Context, c *Client, boxID int64) (snapshot, error) {
 	now := time.Now()
 	f, err := c.State(ctx)
 	if err != nil {
+		// Nothing was read: the caller keeps the previous screen and shows
+		// this, rather than an empty fleet that looks healthy.
 		return snapshot{err: err, at: now}, err
 	}
-	alerts, err := c.Alerts(ctx)
-	if err != nil {
-		// The table is still useful without the alert panel; say so.
-		return snapshot{fleet: f, err: err, at: now}, err
-	}
-	snap := snapshot{fleet: f, alerts: alerts, at: now}
+	alerts, alertsErr := c.Alerts(ctx)
+	snap := snapshot{fleet: f, fleetOK: true, alerts: alerts, alertsOK: alertsErr == nil, alertsErr: alertsErr, at: now}
 	if boxID > 0 {
 		box, err := c.Box(ctx, boxID)
 		snap.boxID = boxID
@@ -118,6 +119,23 @@ func PlainText(lines []Line) string {
 	return b.String()
 }
 
+// mergeSnapshot replaces only the parts that were actually read. A failed
+// refresh keeps the last good fleet and its age, so the error is visible
+// instead of an empty table with a fresh clock.
+func mergeSnapshot(last *snapshot, snap snapshot) {
+	if snap.fleetOK {
+		last.fleet, last.at, last.err = snap.fleet, snap.at, nil
+	} else {
+		last.err = snap.err
+	}
+	switch {
+	case snap.alertsOK:
+		last.alerts, last.alertsErr = snap.alerts, nil
+	case snap.alertsErr != nil:
+		last.alertsErr = snap.alertsErr
+	}
+}
+
 // applyDetail folds a fetch result into the page of openID. An answer for any
 // other box is a leftover from a previous selection and is dropped, and a
 // failed read keeps the last numbers while recording the error, so a box that
@@ -128,6 +146,11 @@ func applyDetail(page *snapshot, openID int64, snap snapshot) {
 	}
 	if snap.boxErr != nil {
 		page.boxErr = snap.boxErr
+		return
+	}
+	if snap.box.ID != openID {
+		// The dashboard answers a zero state for a box it has no poll for;
+		// keep the row's summary rather than dropping the page to nothing.
 		return
 	}
 	page.box, page.boxErr = snap.box, nil
@@ -189,7 +212,11 @@ func runInteractive(ctx context.Context, client *Client, opts Options) error {
 			snap, _ := fetch(ctx, client, want.Load())
 			select {
 			case updates <- snap:
-			default: // a newer one is on its way; the oldest is the one to drop
+			default:
+				// One is already queued and it is older than this one: drop
+				// that one, not the answer just read.
+				<-updates
+				updates <- snap
 			}
 		}
 	}()
@@ -225,12 +252,18 @@ func runInteractive(ctx context.Context, client *Client, opts Options) error {
 				{},
 			}
 			if last.err != nil {
-				top = append(top, L("! "+last.err.Error(), Bad))
+				banner := "! " + last.err.Error()
+				if !last.at.IsZero() {
+					banner += "  (showing the fleet from " + shortAge(time.Since(last.at)) + " ago)"
+				}
+				top = append(top, L(banner, Bad))
+			} else if last.alertsErr != nil {
+				top = append(top, L("! alerts: "+last.alertsErr.Error(), Bad))
 			}
 			top = append(top, fleetHead(width))
 
 			rows := FleetRows(last.fleet, last.alerts, width, selected)
-			panel := alertLines(last.alerts, last.fleet, width, 8)
+			panel := alertPanel(last.alerts, last.fleet, width, 8, last.alertsErr)
 			short := panel
 			if len(short) > 4 {
 				short = short[:4] // heading, two alerts, "and N more"
@@ -266,6 +299,9 @@ func runInteractive(ctx context.Context, client *Client, opts Options) error {
 		}
 		// A failed detail read keeps the last numbers and says so: a box that
 		// stopped answering must not look freshly measured.
+		if last.alertsErr != nil {
+			body = append(body, L("! alerts: "+last.alertsErr.Error(), Bad))
+		}
 		if last.boxErr != nil {
 			body = append(body, L("! "+last.boxErr.Error(), Bad))
 		}
@@ -301,8 +337,7 @@ func runInteractive(ctx context.Context, client *Client, opts Options) error {
 			if !ok {
 				return nil
 			}
-			last.fleet, last.alerts, last.at = snap.fleet, snap.alerts, snap.at
-			last.err = snap.err
+			mergeSnapshot(&last, snap)
 			applyDetail(&last, openID, snap)
 			draw()
 		case <-resizes:

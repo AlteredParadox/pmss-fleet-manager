@@ -19,7 +19,6 @@
 package tui
 
 import (
-	"io"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -69,32 +68,4 @@ func termSize(f *os.File) (width, height int) {
 		return 80, 24
 	}
 	return int(ws.Col), int(ws.Row)
-}
-
-// readKey returns one byte, folding the arrow sequences into the letters the
-// loop already handles. A lone Escape is ignored: it is also the first byte of
-// every sequence, so treating it as "back" would make an arrow key go back.
-func readKey(f *os.File) (byte, error) {
-	buf := make([]byte, 1)
-	if _, err := io.ReadFull(f, buf); err != nil {
-		return 0, err
-	}
-	if buf[0] != 0x1b {
-		return buf[0], nil
-	}
-	poll := []unix.PollFd{{Fd: int32(f.Fd()), Events: unix.POLLIN}}
-	if n, err := unix.Poll(poll, 40); err != nil || n == 0 {
-		return 0, nil
-	}
-	seq := make([]byte, 2)
-	if _, err := io.ReadFull(f, seq); err != nil {
-		return 0, nil
-	}
-	switch string(seq) {
-	case "[A":
-		return 'k', nil
-	case "[B":
-		return 'j', nil
-	}
-	return 0, nil
 }

@@ -31,7 +31,7 @@ func render(lines []Line) string { return PlainText(lines) }
 func TestFleetFitsTheTerminal(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	for _, width := range []int{80, 100, 120} {
-		out := render(FleetScreen(fleetFixture(), nil, width, now, 0))
+		out := render(FleetScreen(fleetFixture(), nil, nil, width, now, 0))
 		for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
 			if len([]rune(line)) > width {
 				t.Errorf("width %d: line is %d runes: %q", width, len([]rune(line)), line)
@@ -45,7 +45,7 @@ func TestFleetFitsTheTerminal(t *testing.T) {
 
 func TestFleetKeepsTheEssentialsWhenNarrow(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
-	out := render(FleetScreen(fleetFixture(), nil, 40, now, 0))
+	out := render(FleetScreen(fleetFixture(), nil, nil, 40, now, 0))
 	for _, want := range []string{"BOX", "STATUS", "ALERTS", "luonto", "online"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("narrow table lost %q:\n%s", want, out)
@@ -58,7 +58,7 @@ func TestFleetKeepsTheEssentialsWhenNarrow(t *testing.T) {
 
 func TestFleetShowsTheNumbers(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
-	out := render(FleetScreen(fleetFixture(), nil, 120, now, 0))
+	out := render(FleetScreen(fleetFixture(), nil, nil, 120, now, 0))
 	for _, want := range []string{"20%", "25%", "rev 42"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("fleet is missing %q:\n%s", want, out)
@@ -74,7 +74,7 @@ func TestAlertsComeBeforeNothingAndCarryTheirBox(t *testing.T) {
 		{ID: 3, BoxID: 1, Severity: "bad", Title: "resolved thing", Active: false, UpdatedAt: now},
 		{ID: 4, BoxID: 1, Severity: "warn", Title: "acked thing", Active: true, Acked: true, UpdatedAt: now},
 	}
-	out := render(FleetScreen(fleetFixture(), alerts, 120, now, 0))
+	out := render(FleetScreen(fleetFixture(), alerts, nil, 120, now, 0))
 	if strings.Contains(out, "resolved thing") {
 		t.Errorf("a resolved alert is on the screen:\n%s", out)
 	}
@@ -98,7 +98,7 @@ func TestLongNamesAreCutNotWrapped(t *testing.T) {
 	f := Fleet{Boxes: []collect.BoxState{{
 		ID: 1, Name: "a-very-long-box-name-that-cannot-fit", Status: "online", Enabled: true,
 	}}}
-	out := render(FleetScreen(f, nil, 100, now, 0))
+	out := render(FleetScreen(f, nil, nil, 100, now, 0))
 	if strings.Contains(out, "that-cannot-fit") {
 		t.Errorf("the name was not truncated:\n%s", out)
 	}
@@ -159,7 +159,7 @@ func TestRemoteTextCannotReachTheTerminal(t *testing.T) {
 		ID: 1, BoxID: 1, Severity: "bad", Title: "alert\x1b[31mtitle", Active: true,
 	}}
 
-	out := render(FleetScreen(f, alerts, 100, now, 0))
+	out := render(FleetScreen(f, alerts, nil, 100, now, 0))
 	for _, r := range out {
 		if r == 0x1b || r == 0x07 {
 			t.Fatalf("a control character reached the output: %q", out)
@@ -211,5 +211,73 @@ func TestDetailUpdatesOnlyFollowTheOpenBox(t *testing.T) {
 	applyDetail(&page, 0, snapshot{boxID: 7, box: collect.BoxState{ID: 7, Name: "later"}})
 	if page.box.Name == "later" {
 		t.Fatal("a detail landed while no box was open")
+	}
+}
+
+func columnByTitle(t *testing.T, title string) column {
+	t.Helper()
+	for _, c := range fleetColumns {
+		if c.title == title {
+			return c
+		}
+	}
+	t.Fatalf("no %s column", title)
+	return column{}
+}
+
+func TestUnknownIOWaitIsNotZero(t *testing.T) {
+	io := columnByTitle(t, "IO")
+	box := collect.BoxState{Status: "online", Enabled: true}
+	box.HostSys.CPUOK = false
+	if got, _ := fleetCell(io, box, 0); got != "-" {
+		t.Fatalf("unframed iowait rendered as %q", got)
+	}
+	box.HostSys.CPUOK = true
+	box.HostSys.CPUIOWaitPct = 3.5
+	if got, _ := fleetCell(io, box, 0); got != "3.5%" {
+		t.Fatalf("known iowait rendered as %q", got)
+	}
+}
+
+func TestHostLineSaysWhenNothingWasPolled(t *testing.T) {
+	box := collect.BoxState{ID: 1, Name: "new", Status: "pending", Enabled: true}
+	if got := hostDetail(box); got != "not polled yet" {
+		t.Fatalf("hostDetail = %q", got)
+	}
+}
+
+func TestFailedRefreshKeepsTheLastGoodFleet(t *testing.T) {
+	at := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	last := snapshot{fleet: fleetFixture(), alerts: []store.Alert{{ID: 1}}, at: at}
+	failed := snapshot{err: errors.New("dial tcp: timeout"), at: at.Add(time.Minute)}
+	mergeSnapshot(&last, failed)
+	if len(last.fleet.Boxes) != 2 {
+		t.Fatalf("a failed refresh emptied the fleet: %d boxes", len(last.fleet.Boxes))
+	}
+	if !last.at.Equal(at) {
+		t.Fatalf("a failed refresh moved the timestamp to %v", last.at)
+	}
+	if last.err == nil {
+		t.Fatal("the failure is not shown")
+	}
+	if len(last.alerts) != 1 {
+		t.Fatal("a failed refresh dropped the alerts")
+	}
+
+	// The alert read alone can fail; the table must stay, with its warning.
+	mergeSnapshot(&last, snapshot{fleet: last.fleet, fleetOK: true, alertsErr: errors.New("alerts 500"), at: at.Add(2 * time.Minute)})
+	if len(last.alerts) != 1 || last.alertsErr == nil {
+		t.Fatalf("an alerts failure dropped the alerts or hid its error: %+v", last)
+	}
+	if last.err != nil {
+		t.Fatalf("a successful fleet read kept the old error: %v", last.err)
+	}
+}
+
+func TestDetailWithNoStateKeepsTheSummary(t *testing.T) {
+	page := snapshot{box: collect.BoxState{ID: 7, Name: "seven", Status: "online"}}
+	applyDetail(&page, 7, snapshot{boxID: 7, box: collect.BoxState{}})
+	if page.box.ID != 7 || page.box.Name != "seven" {
+		t.Fatalf("a zero state replaced the page: %+v", page.box)
 	}
 }
