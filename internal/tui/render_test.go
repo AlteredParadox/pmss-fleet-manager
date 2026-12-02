@@ -17,6 +17,7 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -137,5 +138,78 @@ func TestBoxScreenSaysWhenSomethingIsBroken(t *testing.T) {
 	}
 	if !strings.Contains(out, "offline") {
 		t.Errorf("the status is not shown:\n%s", out)
+	}
+}
+
+func TestSanitizeDropsWhatATerminalObeys(t *testing.T) {
+	got := sanitize("a\x1b[2Jb\x07c\td\x7fe")
+	if got != "a[2Jbc de" {
+		t.Fatalf("sanitize = %q", got)
+	}
+}
+
+func TestRemoteTextCannotReachTheTerminal(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	f := Fleet{Boxes: []collect.BoxState{{
+		ID: 1, Name: "box\x1b[2Jname", Status: "online", Enabled: true,
+		LastError: "ssh: \x1b]0;pwned\x07refused",
+		Qbt:       collect.QbtState{Total: 3},
+	}}}
+	alerts := []store.Alert{{
+		ID: 1, BoxID: 1, Severity: "bad", Title: "alert\x1b[31mtitle", Active: true,
+	}}
+
+	out := render(FleetScreen(f, alerts, 100, now, 0))
+	for _, r := range out {
+		if r == 0x1b || r == 0x07 {
+			t.Fatalf("a control character reached the output: %q", out)
+		}
+	}
+	if !strings.Contains(out, "box[2Jname") {
+		t.Errorf("the visible part of the name is missing:\n%s", out)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if len([]rune(line)) > 100 {
+			t.Errorf("a control character changed the width: %q", line)
+		}
+	}
+}
+
+func TestScrollToKeepsTheSelectionVisible(t *testing.T) {
+	cases := []struct{ offset, index, visible, want int }{
+		{0, 0, 20, 0},
+		{0, 19, 20, 0},
+		{0, 20, 20, 1},
+		{10, 5, 20, 5},
+		{0, 45, 20, 26},
+		{0, 3, 1, 3},
+		{0, 0, 0, 0},
+	}
+	for _, c := range cases {
+		if got := scrollTo(c.offset, c.index, c.visible); got != c.want {
+			t.Errorf("scrollTo(%d, %d, %d) = %d, want %d", c.offset, c.index, c.visible, got, c.want)
+		}
+	}
+}
+
+func TestDetailUpdatesOnlyFollowTheOpenBox(t *testing.T) {
+	page := snapshot{box: collect.BoxState{ID: 7, Name: "seven"}}
+	applyDetail(&page, 7, snapshot{boxID: 9, box: collect.BoxState{ID: 9, Name: "nine"}})
+	if page.box.ID != 7 {
+		t.Fatalf("a stale answer replaced the open box: %+v", page.box)
+	}
+	applyDetail(&page, 7, snapshot{boxID: 7, boxErr: errors.New("404 Not Found")})
+	if page.box.ID != 7 || page.boxErr == nil {
+		t.Fatalf("a failed read lost the last numbers or hid the error: %+v", page)
+	}
+	applyDetail(&page, 7, snapshot{boxID: 7, box: collect.BoxState{ID: 7, Name: "seven v2"}})
+	if page.box.Name != "seven v2" || page.boxErr != nil {
+		t.Fatalf("a good answer did not replace the page: %+v", page)
+	}
+	// Back in the fleet, no detail is open: nothing may land.
+	page = snapshot{box: collect.BoxState{ID: 7}}
+	applyDetail(&page, 0, snapshot{boxID: 7, box: collect.BoxState{ID: 7, Name: "later"}})
+	if page.box.Name == "later" {
+		t.Fatal("a detail landed while no box was open")
 	}
 }

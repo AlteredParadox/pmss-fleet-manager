@@ -54,13 +54,15 @@ type Line struct {
 }
 
 // L is a line of one cell, for the many rows that have a single style.
-func L(text string, style Style) Line { return Line{Cells: []Cell{{Text: text, Style: style}}} }
+func L(text string, style Style) Line {
+	return Line{Cells: []Cell{{Text: sanitize(text), Style: style}}}
+}
 
 // String is the row without styling, for logs and tests.
 func (l Line) String() string {
 	var b strings.Builder
 	for _, cell := range l.Cells {
-		b.WriteString(cell.Text)
+		b.WriteString(sanitize(cell.Text))
 	}
 	return b.String()
 }
@@ -111,26 +113,38 @@ var fleetColumns = []column{
 	{"ALERTS", 6, 0, func(collect.BoxState) string { return "" }},
 }
 
-// FleetScreen renders the table and the alert panel under it.
+// FleetScreen renders the table and the alert panel under it, as one block.
+// -once and the tests use this; the interactive screen composes the same
+// pieces around a scrolling body, so its column headings stay on screen.
 func FleetScreen(f Fleet, alerts []store.Alert, width int, now time.Time, selected int) []Line {
-	lines := []Line{L(fleetHeader(f, width, now), Bold), {}}
+	lines := []Line{L(fleetHeader(f, width, now), Bold), {}, fleetHead(width)}
+	lines = append(lines, FleetRows(f, alerts, width, selected)...)
+	lines = append(lines, Line{})
+	return append(lines, alertLines(alerts, f, width, 8)...)
+}
 
-	cols := fitColumns(fleetColumns, width)
+// fleetHead is the column heading row for the width.
+func fleetHead(width int) Line {
 	head := Line{}
-	for i, c := range cols {
+	for i, c := range fitColumns(fleetColumns, width) {
 		if i > 0 {
 			head.Cells = append(head.Cells, Cell{Text: " ", Style: Plain})
 		}
 		head.Cells = append(head.Cells, Cell{Text: pad(c.title, c.width), Style: Bold})
 	}
-	lines = append(lines, head)
+	return head
+}
 
+// FleetRows is one row per box, the selected one inverted.
+func FleetRows(f Fleet, alerts []store.Alert, width int, selected int) []Line {
+	cols := fitColumns(fleetColumns, width)
 	perBox := map[int64]int{}
 	for _, a := range alerts {
 		if a.Active {
 			perBox[a.BoxID]++
 		}
 	}
+	rows := make([]Line, 0, len(f.Boxes))
 	for i, box := range f.Boxes {
 		row := Line{}
 		for j, c := range cols {
@@ -139,7 +153,8 @@ func FleetScreen(f Fleet, alerts []store.Alert, width int, now time.Time, select
 			}
 			value, style := fleetCell(c, box, perBox[box.ID])
 			text := pad(value, c.width)
-			if c.title == "DISK" || c.title == "TRAFFIC" || c.title == "ALERTS" || c.title == "CPU" || c.title == "RAM" || c.title == "TORR" {
+			switch c.title {
+			case "DISK", "TRAFFIC", "ALERTS", "CPU", "RAM", "TORR":
 				text = rpad(value, c.width)
 			}
 			row.Cells = append(row.Cells, Cell{Text: text, Style: style})
@@ -151,11 +166,27 @@ func FleetScreen(f Fleet, alerts []store.Alert, width int, now time.Time, select
 				row.Cells[k].Style = Selected
 			}
 		}
-		lines = append(lines, row)
+		rows = append(rows, row)
 	}
+	return rows
+}
 
-	lines = append(lines, Line{})
-	return append(lines, alertLines(alerts, f, width, 8)...)
+// scrollTo returns the offset that keeps index visible in a window of visible
+// rows, moving as little as possible.
+func scrollTo(offset, index, visible int) int {
+	if visible < 1 {
+		visible = 1
+	}
+	if index < offset {
+		offset = index
+	}
+	if index >= offset+visible {
+		offset = index - visible + 1
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return offset
 }
 
 // fleetCell returns one column's text and its style. The style is per value:
@@ -296,9 +327,22 @@ func alertLines(alerts []store.Alert, f Fleet, width int, limit int) []Line {
 			active = append(active, a)
 		}
 	}
+	// Worst first, then unacknowledged, then newest: a panel that shows two
+	// lines must not spend them on two warnings while a bad alert waits.
+	rank := func(a store.Alert) int {
+		switch {
+		case a.Severity == "bad" && !a.Acked:
+			return 0
+		case !a.Acked:
+			return 1
+		case a.Severity == "bad":
+			return 2
+		}
+		return 3
+	}
 	sort.SliceStable(active, func(i, j int) bool {
-		if active[i].Acked != active[j].Acked {
-			return !active[i].Acked
+		if rank(active[i]) != rank(active[j]) {
+			return rank(active[i]) < rank(active[j])
 		}
 		return active[i].UpdatedAt.After(active[j].UpdatedAt)
 	})
@@ -311,9 +355,13 @@ func alertLines(alerts []store.Alert, f Fleet, width int, limit int) []Line {
 			out = append(out, L(fmt.Sprintf("  and %d more", len(active)-limit), Dim))
 			break
 		}
-		title := alertTitle(a, names[a.BoxID])
+		name := names[a.BoxID]
+		if name == "" {
+			name = "?" // the box was removed while the alert is still open
+		}
+		title := alertTitle(a, name)
 		out = append(out, Line{Cells: []Cell{
-			{Text: "  " + pad(names[a.BoxID], 16) + "  ", Style: Dim},
+			{Text: "  " + pad(name, 16) + "  ", Style: Dim},
 			{Text: severityLabel(a.Severity) + "  ", Style: alertStyle(a)},
 			{Text: truncate(title, width-22), Style: alertStyle(a)},
 		}})

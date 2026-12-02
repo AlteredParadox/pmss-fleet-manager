@@ -307,7 +307,7 @@ no second poller, and nothing new that holds the boxes' credentials.
 ```
 ./pmss-fleet-manager -data ~/.config/pmss-fleet-manager &   # the dashboard
 ./pmss-fleet-manager tui                                   # 127.0.0.1:8080
-./pmss-fleet-manager tui -api http://nas:8080 -auth me:secret
+./pmss-fleet-manager tui -api https://nas:8080 -auth-file ~/.config/pmss-fleet-manager/api-auth
 ./pmss-fleet-manager tui -once                             # one screen, no terminal
 ```
 
@@ -322,6 +322,12 @@ what the screen is for, and a narrow terminal loses the rates and the torrent
 count first. The detail page reads `GET /api/boxes/{id}` for the same box, so
 it shows what the dashboard has, including the plan, the traffic window and the
 last error.
+
+A login is only sent over `https://`, or to `127.0.0.1` / `localhost`: over
+cleartext to another machine the password is on the wire, so the client refuses
+that combination rather than warn. The dashboard binds loopback by default, so
+the usual setup needs no login at all. Redirects are refused: a proxy that
+answers 3xx is an error, not a hop that would repeat the login elsewhere.
 
 It is not a way to run the dashboard without it: the poller, the store and the
 SSH credentials stay on the server side, in one place.

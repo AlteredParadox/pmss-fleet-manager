@@ -30,9 +30,41 @@ import (
 
 func runeLen(s string) int { return utf8.RuneCountInString(s) }
 
+// isControl reports the characters a terminal obeys instead of drawing: C0,
+// DEL and C1. A tab is C0 too, but it is treated as one space by sanitize.
+func isControl(r rune) bool {
+	return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f)
+}
+
+// sanitize removes those characters from anything this screen shows. Every
+// string here comes from the dashboard, which read it from a box or from an
+// API: a box name carrying ESC can clear the screen, move the cursor or set
+// the window title of the operator's terminal. Characters are dropped rather
+// than escaped, so a cell's width is the width of what is drawn and the
+// renderer's own escape codes stay the only ones on the wire.
+func sanitize(s string) string {
+	if !strings.ContainsFunc(s, isControl) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\t':
+			b.WriteByte(' ')
+		case isControl(r):
+			// dropped
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // truncate cuts a string to width runes. No ellipsis: a column that cannot
 // hold the value should look obviously cut, not subtly wrong.
 func truncate(s string, width int) string {
+	s = sanitize(s)
 	if width <= 0 {
 		return ""
 	}

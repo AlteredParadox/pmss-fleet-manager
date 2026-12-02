@@ -64,32 +64,71 @@ func sgr(style Style) string {
 	return ""
 }
 
-// drawScreen paints the visible rows. Every row is addressed by position, so a
-// change in the number of lines can never leave a stale row behind and the
-// last row can never scroll the screen.
-func drawScreen(lines []Line, width, height, offset int) {
+// drawFrame paints a fixed header, a scrolling body and a fixed footer. Only
+// the body moves with the offset, so the column headings stay on screen when a
+// long fleet scrolls, and the help line cannot be lost at the bottom.
+func drawFrame(top, body, bottom []Line, width, height, offset int) {
+	if height < len(top)+len(bottom)+1 {
+		// Too small for both: keep the body and the footer, drop the header.
+		top = nil
+	}
+	visible := height - len(top) - len(bottom)
+	if visible < 1 {
+		visible = 1
+	}
 	var b strings.Builder
 	b.WriteString("\x1b[H")
-	for row := 0; row < height; row++ {
+	row := 0
+	paint := func(line Line) {
 		fmt.Fprintf(&b, "\x1b[%d;1H", row+1)
-		index := offset + row
-		if index < len(lines) {
-			remaining := width
-			for _, cell := range lines[index].Cells {
-				if remaining <= 0 {
-					break
-				}
-				if code := sgr(cell.Style); code != "" {
-					b.WriteString(code)
-				}
-				text := truncate(cell.Text, remaining)
-				b.WriteString(text)
-				b.WriteString(sgrReset)
-				remaining -= runeLen(text)
+		remaining := width
+		for _, cell := range line.Cells {
+			if remaining <= 0 {
+				break
 			}
+			if code := sgr(cell.Style); code != "" {
+				b.WriteString(code)
+			}
+			text := truncate(cell.Text, remaining)
+			b.WriteString(text)
+			b.WriteString(sgrReset)
+			remaining -= runeLen(text)
 		}
-		b.WriteString(sgrReset)
 		b.WriteString("\x1b[K")
+		row++
+	}
+	for _, line := range top {
+		paint(line)
+	}
+	for i := 0; i < visible && row < height-len(bottom); i++ {
+		index := offset + i
+		if index < len(body) {
+			paint(body[index])
+			continue
+		}
+		fmt.Fprintf(&b, "\x1b[%d;1H\x1b[K", row+1)
+		row++
+	}
+	for _, line := range bottom {
+		if row >= height {
+			break
+		}
+		fmt.Fprintf(&b, "\x1b[%d;1H", row+1)
+		remaining := width
+		for _, cell := range line.Cells {
+			if remaining <= 0 {
+				break
+			}
+			if code := sgr(cell.Style); code != "" {
+				b.WriteString(code)
+			}
+			text := truncate(cell.Text, remaining)
+			b.WriteString(text)
+			b.WriteString(sgrReset)
+			remaining -= runeLen(text)
+		}
+		b.WriteString("\x1b[K")
+		row++
 	}
 	b.WriteString("\x1b[J")
 	_, _ = os.Stdout.WriteString(b.String())

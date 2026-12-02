@@ -36,8 +36,8 @@ func tuiCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	api := fs.String("api", envOr("PMSS_API", "http://127.0.0.1:8080"), "dashboard address (or set PMSS_API)")
-	auth := fs.String("auth", "", "dashboard login as user:password, when it runs with -auth")
-	authFile := fs.String("auth-file", "", "file holding that login as user:password, e.g. a container secret")
+	auth := fs.String("auth", "", "dashboard login as user:password, when it runs with -auth; only sent over https or to loopback")
+	authFile := fs.String("auth-file", "", "file holding that login as user:password, e.g. a container secret; same https-or-loopback rule")
 	refresh := fs.Duration("refresh", 5*time.Second, "how often to read the dashboard")
 	once := fs.Bool("once", false, "print one screen as plain text and exit; implied when stdout is not a terminal")
 	if err := fs.Parse(args); err != nil {

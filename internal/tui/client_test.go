@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"pmss-fleet-manager/internal/collect"
@@ -168,6 +169,73 @@ func TestAddressIsValidated(t *testing.T) {
 	for _, bad := range []string{"", "127.0.0.1:8080", "ftp://host", "http://"} {
 		if _, err := New(bad, ""); err == nil {
 			t.Fatalf("New(%q) accepted an address it should refuse", bad)
+		}
+	}
+}
+
+func TestLoginIsRefusedOverCleartextToARemoteHost(t *testing.T) {
+	for _, bad := range []string{"http://192.0.2.10:8080", "http://box.example:8080"} {
+		if _, err := New(bad, "user:pass"); err == nil {
+			t.Errorf("New(%q) would send the login in the clear", bad)
+		}
+	}
+	for _, ok := range []string{
+		"http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080",
+		"https://box.example:8080",
+	} {
+		if _, err := New(ok, "user:pass"); err != nil {
+			t.Errorf("New(%q) refused a login it should accept: %v", ok, err)
+		}
+	}
+	// Without a login the dashboard is a read of public-by-loopback state, and
+	// a remote cleartext instance stays usable.
+	if _, err := New("http://192.0.2.10:8080", ""); err != nil {
+		t.Errorf("New without a login: %v", err)
+	}
+}
+
+func TestRedirectsAreNotFollowed(t *testing.T) {
+	var hits int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		_ = json.NewEncoder(w).Encode(fleetFixture())
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer srv.Close()
+
+	client, err := New(srv.URL, "me:pw")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := client.State(context.Background()); err == nil {
+		t.Fatal("a redirect was accepted as an answer")
+	}
+	if n := atomic.LoadInt32(&hits); n != 0 {
+		t.Fatalf("the client followed a redirect %d times", n)
+	}
+}
+
+func TestServerErrorIsSanitized(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("{\"error\":\"boom\\u001b[2J\"}"))
+	}))
+	defer srv.Close()
+
+	client, err := New(srv.URL, "")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, err = client.State(context.Background())
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for _, r := range err.Error() {
+		if r < 0x20 || r == 0x7f {
+			t.Fatalf("the error carries a control character: %q", err.Error())
 		}
 	}
 }

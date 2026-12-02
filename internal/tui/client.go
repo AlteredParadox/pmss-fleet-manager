@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -60,7 +61,36 @@ func New(base, login string) (*Client, error) {
 	if u.Host == "" {
 		return nil, fmt.Errorf("api address %q has no host", base)
 	}
-	return &Client{base: u, login: login, http: &http.Client{Timeout: 15 * time.Second}}, nil
+	if login != "" && u.Scheme != "https" && !isLoopback(u.Hostname()) {
+		// Basic auth is a header: over cleartext to another machine it is the
+		// password on the wire. Loopback stays allowed, because the dashboard
+		// binds 127.0.0.1 by default and that traffic never leaves the host.
+		return nil, fmt.Errorf(
+			"refusing to send the dashboard login to %s over http; use https://, or point at 127.0.0.1/localhost",
+			u.Host)
+	}
+	return &Client{
+		base:  u,
+		login: login,
+		http: &http.Client{
+			Timeout: 15 * time.Second,
+			// The dashboard answers no redirects. Following one would repeat
+			// the login against whatever host it named, so a 3xx is an error
+			// here instead of a hop.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}, nil
+}
+
+// isLoopback reports the hosts whose traffic cannot leave the machine.
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Fleet is the part of GET /api/state the screen reads. The boxes are decoded
@@ -113,7 +143,9 @@ func (c *Client) get(ctx context.Context, path string, dst any) error {
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(body, &e) == nil && e.Error != "" {
-			return fmt.Errorf("%s: %s", resp.Status, e.Error)
+			// The message goes to a terminal, so it must not carry an escape
+			// sequence; a server is remote input like any other.
+			return fmt.Errorf("%s: %s", resp.Status, sanitize(e.Error))
 		}
 		return errors.New(resp.Status)
 	}

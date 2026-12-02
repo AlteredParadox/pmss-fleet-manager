@@ -46,7 +46,8 @@ type snapshot struct {
 	fleet  Fleet
 	alerts []store.Alert
 	box    collect.BoxState
-	boxID  int64
+	boxID  int64 // which box the detail is for, 0 when none was asked
+	boxErr error // the detail failed; the fleet half may still be fine
 	err    error
 	at     time.Time
 }
@@ -96,8 +97,12 @@ func fetch(ctx context.Context, c *Client, boxID int64) (snapshot, error) {
 	}
 	snap := snapshot{fleet: f, alerts: alerts, at: now}
 	if boxID > 0 {
-		if box, err := c.Box(ctx, boxID); err == nil {
-			snap.box, snap.boxID = box, boxID
+		box, err := c.Box(ctx, boxID)
+		snap.boxID = boxID
+		if err != nil {
+			snap.boxErr = err
+		} else {
+			snap.box = box
 		}
 	}
 	return snap, nil
@@ -111,6 +116,21 @@ func PlainText(lines []Line) string {
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// applyDetail folds a fetch result into the page of openID. An answer for any
+// other box is a leftover from a previous selection and is dropped, and a
+// failed read keeps the last numbers while recording the error, so a box that
+// stopped answering cannot look freshly measured.
+func applyDetail(page *snapshot, openID int64, snap snapshot) {
+	if snap.boxID == 0 || snap.boxID != openID {
+		return
+	}
+	if snap.boxErr != nil {
+		page.boxErr = snap.boxErr
+		return
+	}
+	page.box, page.boxErr = snap.box, nil
 }
 
 // BoxScreenFor is the detail screen, exported for the tests.
@@ -180,6 +200,7 @@ func runInteractive(ctx context.Context, client *Client, opts Options) error {
 
 	view := "fleet"
 	selected := 0
+	openID := int64(0)
 	offset := 0
 	var last snapshot
 	help := false
@@ -189,31 +210,87 @@ func runInteractive(ctx context.Context, client *Client, opts Options) error {
 		if width < 40 {
 			width = 40
 		}
-		var lines []Line
+		helpText := "j/k move  enter open  b back  r refresh  ? help  q quit"
+		if help {
+			helpText = "keys  j/k or arrows move  enter open  b back  g/G top/bottom  r refresh  q quit" +
+				"  (-once prints the same without a terminal)"
+		}
+		footer := []Line{L(helpText, Dim)}
+
+		if view == "fleet" {
+			// Title, headings and the error banner stay put; only the rows
+			// and the alerts scroll, so a long fleet never hides the columns.
+			top := []Line{
+				L(fleetHeader(last.fleet, width, last.at), Bold),
+				{},
+			}
+			if last.err != nil {
+				top = append(top, L("! "+last.err.Error(), Bad))
+			}
+			top = append(top, fleetHead(width))
+
+			rows := FleetRows(last.fleet, last.alerts, width, selected)
+			panel := alertLines(last.alerts, last.fleet, width, 8)
+			short := panel
+			if len(short) > 4 {
+				short = short[:4] // heading, two alerts, "and N more"
+			}
+
+			// Short fleet: the alerts sit right under the rows, where the eye
+			// looks for them. Long fleet: the panel is pinned to the bottom,
+			// because reaching it by scrolling past twenty boxes would be the
+			// only way to read the reason the screen exists.
+			if len(rows)+1+len(panel) <= height-len(top)-len(footer) {
+				body := make([]Line, 0, len(rows)+1+len(panel))
+				body = append(body, rows...)
+				body = append(body, Line{})
+				body = append(body, panel...)
+				drawFrame(top, body, footer, width, height, 0)
+				return
+			}
+			bottom := []Line{{}}
+			bottom = append(bottom, short...)
+			bottom = append(bottom, footer...)
+			visible := height - len(top) - len(bottom)
+			offset = scrollTo(offset, selected, visible)
+			drawFrame(top, rows, bottom, width, height, offset)
+			return
+		}
+
+		var body []Line
 		if last.err != nil {
-			lines = append(lines, L("! "+last.err.Error(), Bad))
-			if last.at.IsZero() || last.fleet.Boxes == nil {
-				lines = append(lines, L("  retrying every "+opts.Refresh.String(), Dim))
+			body = append(body, L("! "+last.err.Error(), Bad))
+			if last.fleet.Boxes == nil {
+				body = append(body, L("  retrying every "+opts.Refresh.String(), Dim))
 			}
 		}
-		if view == "box" && last.box.ID != 0 {
-			lines = append(lines, BoxScreen(last.box, last.alerts, width, last.at)...)
-		} else {
-			lines = append(lines, FleetScreen(last.fleet, last.alerts, width, last.at, selected)...)
+		// A failed detail read keeps the last numbers and says so: a box that
+		// stopped answering must not look freshly measured.
+		if last.boxErr != nil {
+			body = append(body, L("! "+last.boxErr.Error(), Bad))
 		}
-		lines = append(lines, Line{})
-		if help {
-			lines = append(lines, []Line{
-				L("keys  j/k or arrows move  enter open  b back  g/G top/bottom  r refresh  q quit", Dim),
-				L("       -once prints the same screen without a terminal", Dim),
-			}...)
-		} else {
-			lines = append(lines, L("j/k move  enter open  b back  r refresh  ? help  q quit", Dim))
+		if last.box.ID != 0 && last.box.ID == openID {
+			body = append(body, BoxScreen(last.box, last.alerts, width, last.at)...)
+		} else if last.boxErr == nil {
+			body = append(body, L("reading the box...", Dim))
 		}
-		if offset > 0 && offset >= len(lines) {
-			offset = len(lines) - 1
+		visible := height - len(footer)
+		if visible < 1 {
+			visible = 1
 		}
-		drawScreen(lines, width, height, offset)
+		if offset > len(body)-visible {
+			offset = max(0, len(body)-visible)
+		}
+		drawFrame(nil, body, footer, width, height, offset)
+	}
+
+	clampSelection := func() {
+		if selected >= len(last.fleet.Boxes) {
+			selected = len(last.fleet.Boxes) - 1
+		}
+		if selected < 0 {
+			selected = 0
+		}
 	}
 
 	for {
@@ -221,18 +298,13 @@ func runInteractive(ctx context.Context, client *Client, opts Options) error {
 		case <-ctx.Done():
 			return nil
 		case snap, ok := <-updates:
-			if ok {
-				last.fleet, last.alerts, last.at = snap.fleet, snap.alerts, snap.at
-				if snap.err != nil {
-					last.err = snap.err
-				} else {
-					last.err = nil
-				}
-				if snap.boxID != 0 {
-					last.box, last.boxID = snap.box, snap.boxID
-				}
-				draw()
+			if !ok {
+				return nil
 			}
+			last.fleet, last.alerts, last.at = snap.fleet, snap.alerts, snap.at
+			last.err = snap.err
+			applyDetail(&last, openID, snap)
+			draw()
 		case <-resizes:
 			draw()
 		case key, ok := <-keys:
@@ -248,60 +320,53 @@ func runInteractive(ctx context.Context, client *Client, opts Options) error {
 				poke(wake)
 			case 'j', 'n':
 				if view == "fleet" {
-					// A box can be removed from another client while this one
-					// is open; clamp before indexing the new list.
-					if selected >= len(last.fleet.Boxes) {
-						selected = len(last.fleet.Boxes) - 1
-					}
-					if selected < 0 {
-						selected = 0
-					}
+					clampSelection()
 					if selected < len(last.fleet.Boxes)-1 {
 						selected++
-						want.Store(last.fleet.Boxes[selected].ID)
-						poke(wake)
 					}
 				} else {
 					offset++
 				}
 			case 'k', 'p':
 				if view == "fleet" {
-					if selected >= len(last.fleet.Boxes) {
-						selected = len(last.fleet.Boxes) - 1
-					}
-					if selected < 0 {
-						selected = 0
-					}
+					clampSelection()
 					if selected > 0 {
 						selected--
-						want.Store(last.fleet.Boxes[selected].ID)
-						poke(wake)
 					}
 				} else {
 					offset = max(0, offset-1)
 				}
 			case 'g':
-				offset = 0
+				if view == "fleet" {
+					selected = 0
+				} else {
+					offset = 0
+				}
 			case 'G':
-				offset = 1 << 20
+				if view == "fleet" {
+					selected = max(0, len(last.fleet.Boxes)-1)
+				} else {
+					offset = 1 << 20
+				}
 			case '\r', '\n':
 				if view == "fleet" && len(last.fleet.Boxes) > 0 {
-					if selected >= len(last.fleet.Boxes) {
-						selected = len(last.fleet.Boxes) - 1
-					}
+					clampSelection()
 					box := last.fleet.Boxes[selected]
 					view, offset = "box", 0
+					openID, last.box, last.boxErr = box.ID, box, nil
 					want.Store(box.ID)
-					last.box = box
 					poke(wake)
 				}
 			case 'b':
 				if view == "box" {
 					view, offset = "fleet", 0
+					openID = 0
 					want.Store(0)
 				}
 			case ' ':
-				offset += 10
+				if view != "fleet" {
+					offset += 10
+				}
 			}
 			draw()
 		}
