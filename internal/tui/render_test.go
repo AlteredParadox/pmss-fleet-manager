@@ -334,6 +334,45 @@ func TestStoppedOrUnreachableRtIsNotZeroTorrents(t *testing.T) {
 	}
 }
 
+func TestBothClientsAreReported(t *testing.T) {
+	box := collect.BoxState{ID: 1, Name: "luonto"}
+	box.Qbt = collect.QbtState{Enabled: true, ProcessUp: true, Total: 700}
+	box.Rt = collect.RtState{Enabled: true, Reachable: true, Total: 12}
+	got := clientDetail(box)
+	if !strings.Contains(got, "700 torrents") || !strings.Contains(got, "12 torrents") {
+		t.Fatalf("both enabled clients show %q, want both counts", got)
+	}
+
+	box.Rt = collect.RtState{Enabled: true, Error: "dial unix: no such file"}
+	got = clientDetail(box)
+	if !strings.Contains(got, "700 torrents") || !strings.Contains(got, "rtorrent not responding") {
+		t.Fatalf("qBittorrent up and rTorrent down shows %q", got)
+	}
+
+	box.Qbt = collect.QbtState{Enabled: true}
+	box.Rt = collect.RtState{Enabled: true, Disabled: true}
+	if got := clientDetail(box); !strings.Contains(got, "not running") && !strings.Contains(got, "stopped") {
+		t.Fatalf("neither client answering shows %q, want a reason", got)
+	}
+}
+
+func TestPlanRenewsOnTheEffectiveDate(t *testing.T) {
+	box := collect.BoxState{Plan: "Dragon-R 4T"}
+	box.Service = &collect.ServiceInfo{Status: "active", NextDue: "2027-02-01"}
+	if got := planDetail(box); !strings.Contains(got, "renews 2027-02-01") {
+		t.Fatalf("an active service's due date is the renewal, got %q", got)
+	}
+	box.Renewal = "2027-01-14"
+	if got := planDetail(box); !strings.Contains(got, "renews 2027-01-14") {
+		t.Fatalf("a manual date wins, got %q", got)
+	}
+	box.Renewal = ""
+	box.Service.Status = "cancelled"
+	if got := planDetail(box); strings.Contains(got, "renews") {
+		t.Fatalf("a cancelled service has no renewal ahead, got %q", got)
+	}
+}
+
 func TestNoColorKeepsTheSelectionVisible(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	if got := sgr(Selected); got != sgrInvert {

@@ -653,23 +653,49 @@ func hostDetail(b collect.BoxState) string {
 }
 
 func clientDetail(b collect.BoxState) string {
+	if !b.Qbt.Enabled && !b.Rt.Enabled {
+		return "none enabled"
+	}
+	if b.Qbt.Enabled && b.Rt.Enabled {
+		// A box can run both clients; reporting only one hides its torrents.
+		// A quiet second client is still the second line, unless neither
+		// answers: then the first one to break says why.
+		q, r := qbtLine(b), rtLine(b)
+		if q != "" && r != "" {
+			return q + "; " + r
+		}
+		return q + r
+	}
+	if !b.Qbt.Enabled {
+		return rtLine(b)
+	}
+	return qbtLine(b)
+}
+
+// rtLine is rTorrent's half of the client line, empty when it answers. An
+// unreachable or stopped client has no torrent count to show, and its Total
+// is zero: say why instead of "0 torrents".
+func rtLine(b collect.BoxState) string {
+	if !b.Rt.Enabled {
+		return ""
+	}
+	switch {
+	case b.Rt.Disabled:
+		return "rtorrent stopped (~/.rtorrentDisable)"
+	case !b.Rt.Reachable:
+		if b.Rt.Error != "" {
+			return "rtorrent not responding: " + b.Rt.Error
+		}
+		return "rtorrent not responding"
+	}
+	return fmt.Sprintf("rtorrent, %d torrents", b.Rt.Total)
+}
+
+// qbtLine is qBittorrent's half of the client line, empty when it answers.
+func qbtLine(b collect.BoxState) string {
 	q := b.Qbt
 	if !q.Enabled {
-		if b.Rt.Enabled {
-			// An unreachable or stopped client has no torrent count to show,
-			// and its Total is zero: say why instead of "0 torrents".
-			switch {
-			case b.Rt.Disabled:
-				return "rtorrent stopped (~/.rtorrentDisable)"
-			case !b.Rt.Reachable:
-				if b.Rt.Error != "" {
-					return "rtorrent not responding: " + b.Rt.Error
-				}
-				return "rtorrent not responding"
-			}
-			return fmt.Sprintf("rtorrent, %d torrents", b.Rt.Total)
-		}
-		return "none enabled"
+		return ""
 	}
 	if !q.ProcessUp {
 		return "qBittorrent not running"
@@ -757,8 +783,10 @@ func planDetail(b collect.BoxState) string {
 	if b.Plan != "" {
 		parts = append(parts, b.Plan)
 	}
-	if b.Renewal != "" {
-		parts = append(parts, "renews "+b.Renewal)
+	// A manual date, else the next due date of an active service, the same
+	// rule the dashboard's own renewal cell uses (collect.EffectiveRenewal).
+	if r := b.EffectiveRenewal(); r != "" {
+		parts = append(parts, "renews "+r)
 	}
 	if b.Service != nil && b.Service.Monthly > 0 {
 		parts = append(parts, fmt.Sprintf("%.2f %s/month", b.Service.Monthly, b.Service.Currency))
