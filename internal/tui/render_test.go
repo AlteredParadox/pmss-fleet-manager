@@ -17,8 +17,12 @@
 package tui
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +118,7 @@ func TestBoxScreenShowsTheDetails(t *testing.T) {
 	box.Plan = "Dragon-R 4T"
 	box.Renewal = "2027-01-14"
 	box.HostSys = collect.HostState{Load1: 1.5, NCPU: 13, Distro: "Debian 12", UptimeSec: 86400 * 13}
+	box.LastOK = now.Add(-time.Minute)
 	box.Qbt.Version = "5.3.0"
 	box.Qbt.Leeching = 2
 	box.Qbt.Seeding = 733
@@ -240,6 +245,59 @@ func TestUnknownIOWaitIsNotZero(t *testing.T) {
 	}
 }
 
+func TestTorrentCountAddsBothClients(t *testing.T) {
+	torr := columnByTitle(t, "TORR")
+	both := collect.BoxState{Status: "online", Enabled: true}
+	both.Qbt.Total, both.Rt.Total = 700, 35
+	if got, _ := fleetCell(torr, both, 0); got != "735" {
+		t.Fatalf("a box running both clients shows %q, want the sum the web page shows", got)
+	}
+	if got, _ := fleetCell(torr, collect.BoxState{}, 0); got != "-" {
+		t.Fatalf("a box with no torrents shows %q", got)
+	}
+}
+
+func TestHostCPUIsNotLabelledAsTheHostLoad(t *testing.T) {
+	box := collect.BoxState{CPU: collect.CPUState{OK: true, Pct: 12, HostPct: 4, HostCPUs: 13}}
+	// Below the framed /proc/stat poll: HostPct is the slice's share of the
+	// host, and saying "host 4% busy" would call a loaded host idle.
+	if got := cpuDetail(box); strings.Contains(got, "busy") || !strings.Contains(got, "slice 4% of 13 host cores") {
+		t.Fatalf("cpuDetail = %q", got)
+	}
+	box.HostSys = collect.HostState{CPUOK: true, CPUBusyPct: 71, CPUIOWaitPct: 2}
+	got := cpuDetail(box)
+	if !strings.Contains(got, "host busy 71%") || strings.Contains(got, "slice") {
+		t.Fatalf("a framed poll does not show the host's own load: %q", got)
+	}
+}
+
+func TestRAMFallsBackToChargedUsage(t *testing.T) {
+	box := collect.BoxState{RAM: collect.RAMState{OK: true, UsedBytes: 5 << 30, LimitBytes: 8 << 30, Pct: 63}}
+	// memory.stat had no RSS, so the poller computed Pct from the charged
+	// usage; the figure beside it must be the same one.
+	if got := ramDetail(box); !strings.Contains(got, "5.0G of 8.0G (63%)") {
+		t.Fatalf("ramDetail = %q", got)
+	}
+	box.RAM.RSSBytes = 2 << 30
+	if got := ramDetail(box); !strings.Contains(got, "2.0G of 8.0G") {
+		t.Fatalf("ramDetail with RSS = %q", got)
+	}
+}
+
+func TestAnUnreadableProcessListDoesNotCallAnAppDown(t *testing.T) {
+	box := collect.BoxState{Apps: collect.AppsState{
+		OK: true, ArgsKnown: false, Watched: []string{"autobrr"},
+	}}
+	if got := appsDetail(box); strings.Contains(got, "down") || !strings.Contains(got, "unknown") {
+		t.Fatalf("appsDetail = %q, want unknown rather than down", got)
+	}
+	box.Apps.ArgsKnown = true
+	box.Apps.Apps = []collect.AppView{{Key: "autobrr", Name: "autobrr", Watched: true}}
+	if got := appsDetail(box); !strings.Contains(got, "down: autobrr") {
+		t.Fatalf("a readable list that misses the app is down: %q", got)
+	}
+}
+
 func TestHostLineSaysWhenNothingWasPolled(t *testing.T) {
 	box := collect.BoxState{ID: 1, Name: "new", Status: "pending", Enabled: true}
 	if got := hostDetail(box); got != "not polled yet" {
@@ -348,5 +406,45 @@ func TestPinnedPanelCountsWhatItHides(t *testing.T) {
 	}
 	if !strings.Contains(panel[3].String(), "and 3 more") {
 		t.Fatalf("the panel hides three alerts without saying so: %q", panel[3].String())
+	}
+
+	// The pinned panel is what the long-fleet screen builds: a failed alert
+	// read must reach it, not only the banner above the table.
+	unavailable := alertPanel(alerts, fleetFixture(), 100, 2, errors.New("alerts 500"))
+	if got := unavailable[0].String(); !strings.Contains(got, "alerts unavailable") {
+		t.Fatalf("a failed alert read printed %q", got)
+	}
+}
+
+func TestNeverReachedBoxDoesNotLookMeasured(t *testing.T) {
+	// Polled, and every poll failed: LastPoll is set, no measurement exists.
+	box := collect.BoxState{ID: 1, Name: "seven", Status: "offline", LastPoll: time.Now()}
+	if got := hostDetail(box); got != "not polled yet" {
+		t.Fatalf("hostDetail = %q with no successful poll", got)
+	}
+	screen := render(BoxScreen(box, nil, 100, time.Now()))
+	if strings.Contains(screen, "106751d") {
+		t.Fatalf("the age of the zero time reached the page:\n%s", screen)
+	}
+}
+
+func TestOnceFailsWhenOnlyTheAlertsAreMissing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/state":
+			_ = json.NewEncoder(w).Encode(fleetFixture())
+		default:
+			http.Error(w, "boom", http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+
+	var out strings.Builder
+	err := Run(context.Background(), Options{API: srv.URL, Once: true, Out: &out})
+	if err == nil {
+		t.Fatal("a failed alert read exited cleanly, so a cron job cannot tell")
+	}
+	if !strings.Contains(out.String(), "luonto") {
+		t.Fatalf("the table was not printed:\n%s", out.String())
 	}
 }

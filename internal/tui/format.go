@@ -42,10 +42,6 @@ func isControl(r rune) bool {
 // the window title of the operator's terminal. Characters are dropped rather
 // than escaped, so a cell's width is the width of what is drawn and the
 // renderer's own escape codes stay the only ones on the wire.
-// Clean is sanitize for callers outside the package: a command that prints an
-// error itself needs the same rule as the screen.
-func Clean(s string) string { return sanitize(s) }
-
 func sanitize(s string) string {
 	if !strings.ContainsFunc(s, isControl) {
 		return s
@@ -64,6 +60,10 @@ func sanitize(s string) string {
 	}
 	return b.String()
 }
+
+// Clean is sanitize for callers outside the package: a command that prints an
+// error itself needs the same rule as the screen.
+func Clean(s string) string { return sanitize(s) }
 
 // truncate cuts a string to width runes. No ellipsis: a column that cannot
 // hold the value should look obviously cut, not subtly wrong.

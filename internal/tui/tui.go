@@ -18,6 +18,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -38,6 +39,10 @@ type Options struct {
 	Once    bool          // print one screen as plain text and exit
 	Out     io.Writer     // where -once writes; nil means os.Stdout
 }
+
+// AlertsUnavailable says -once printed the table but not the alerts. The
+// screen is still useful, but a caller that checks the exit code can tell.
+var AlertsUnavailable = errors.New("the alerts could not be read")
 
 // snapshot is everything one refresh produced. The last good values are kept
 // when a refresh fails, with the error beside them: a dashboard that goes away
@@ -81,6 +86,9 @@ func Run(ctx context.Context, opts Options) error {
 			width = cols
 		}
 		_, _ = io.WriteString(out, PlainText(FleetScreen(snap.fleet, snap.alerts, snap.alertsErr, width, snap.at, 0)))
+		if snap.alertsErr != nil {
+			return AlertsUnavailable
+		}
 		return nil
 	}
 	return runInteractive(ctx, client, opts)
@@ -258,8 +266,8 @@ func runInteractive(ctx context.Context, client *Client, opts Options) error {
 			rows := FleetRows(last.fleet, last.alerts, width, selected)
 			panel := alertPanel(last.alerts, last.fleet, width, 8, last.alertsErr)
 			// The pinned panel is four lines: a heading, two alerts and the
-			// count of the rest. Ask for two, so the count is there.
-			short := alertLines(last.alerts, last.fleet, width, 2)
+			// count of the rest. Ask for two, and keep the failed read visible.
+			short := alertPanel(last.alerts, last.fleet, width, 2, last.alertsErr)
 
 			// Short fleet: the alerts sit right under the rows, where the eye
 			// looks for them. Long fleet: the panel is pinned to the bottom,

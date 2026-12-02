@@ -104,11 +104,10 @@ var fleetColumns = []column{
 	}},
 	{"RATES", 16, 4, ratesCell},
 	{"TORR", 5, 5, func(b collect.BoxState) string {
-		if b.Qbt.Total > 0 {
-			return fmt.Sprint(b.Qbt.Total)
-		}
-		if b.Rt.Total > 0 {
-			return fmt.Sprint(b.Rt.Total)
+		// Both clients can run on one box, and the web page counts them
+		// together; showing one of the two would disagree with it.
+		if total := b.Qbt.Total + b.Rt.Total; total > 0 {
+			return fmt.Sprint(total)
 		}
 		return "-"
 	}},
@@ -280,8 +279,18 @@ func BoxScreen(b collect.BoxState, alerts []store.Alert, width int, now time.Tim
 		}})
 	}
 
-	add("last", fmt.Sprintf("poll %s ago (%d ms), last ok %s ago",
-		shortAge(now.Sub(b.LastPoll)), b.PollMs, shortAge(now.Sub(b.LastOK))), Dim)
+	var last string
+	switch {
+	case b.LastPoll.IsZero():
+		last = "never polled"
+	case b.LastOK.IsZero():
+		last = fmt.Sprintf("poll %s ago (%d ms), never reachable yet",
+			shortAge(now.Sub(b.LastPoll)), b.PollMs)
+	default:
+		last = fmt.Sprintf("poll %s ago (%d ms), last ok %s ago",
+			shortAge(now.Sub(b.LastPoll)), b.PollMs, shortAge(now.Sub(b.LastOK)))
+	}
+	add("last", last, Dim)
 	if b.LastError != "" {
 		add("error", b.LastError, Bad)
 	}
@@ -570,11 +579,14 @@ func cpuDetail(b collect.BoxState) string {
 	if b.CPU.QuotaCPUs > 0 {
 		out += fmt.Sprintf(" of %.1f cores", b.CPU.QuotaCPUs)
 	}
-	if b.CPU.HostCPUs > 0 {
-		out += fmt.Sprintf(", host %.0f%% busy of %d", b.CPU.HostPct, b.CPU.HostCPUs)
-	}
 	if b.HostSys.CPUOK {
 		out += fmt.Sprintf(", iowait %.1f%%", b.HostSys.CPUIOWaitPct)
+		out += fmt.Sprintf(", host busy %.0f%%", b.HostSys.CPUBusyPct)
+	} else if b.CPU.HostCPUs > 0 {
+		// HostPct is this account's usage as a share of every host core, not
+		// how busy the host is: label it as the slice's share, so a quiet
+		// slice on a loaded host does not read as an idle host.
+		out += fmt.Sprintf(", slice %.0f%% of %d host cores", b.CPU.HostPct, b.CPU.HostCPUs)
 	}
 	return out
 }
@@ -584,7 +596,13 @@ func ramDetail(b collect.BoxState) string {
 	if !r.OK {
 		return "unknown"
 	}
-	out := fmt.Sprintf("%s of %s (%.0f%%)", humanBytes(r.RSSBytes), humanBytes(r.LimitBytes), r.Pct)
+	// The poller measures pressure on RSS and falls back to the charged usage
+	// when memory.stat has no RSS; the same figure has to be shown here.
+	mem := r.RSSBytes
+	if mem == 0 {
+		mem = r.UsedBytes
+	}
+	out := fmt.Sprintf("%s of %s (%.0f%%)", humanBytes(mem), humanBytes(r.LimitBytes), r.Pct)
 	if r.CacheBytes > 0 {
 		out += ", " + humanBytes(r.CacheBytes) + " cache"
 	}
@@ -611,7 +629,9 @@ func ramStyle(r collect.RAMState) Style {
 
 func hostDetail(b collect.BoxState) string {
 	h := b.HostSys
-	if b.LastPoll.IsZero() && h.NCPU == 0 {
+	// A poll that failed sets LastPoll and leaves HostSys empty: gate on
+	// LastOK, not on whether a poll was ever attempted.
+	if b.LastOK.IsZero() {
 		return "not polled yet"
 	}
 	out := fmt.Sprintf("load %.1f %.1f %.1f", h.Load1, h.Load5, h.Load15)
@@ -698,16 +718,21 @@ func dockerStyle(d collect.DockerState) Style {
 }
 
 func appsDetail(b collect.BoxState) string {
+	if len(b.Apps.Watched) == 0 {
+		return ""
+	}
+	out := strings.Join(b.Apps.Watched, ", ")
+	if !b.Apps.Reliable() {
+		// A watched app missing from a partial process list is not proof it
+		// stopped, and the alert engine does not treat it as one either.
+		return out + " (unknown: the process list was not read)"
+	}
 	var down []string
 	for _, app := range b.Apps.Apps {
 		if app.Watched && !app.Running {
 			down = append(down, app.Name)
 		}
 	}
-	if len(b.Apps.Watched) == 0 {
-		return ""
-	}
-	out := strings.Join(b.Apps.Watched, ", ")
 	if len(down) > 0 {
 		out += " (down: " + strings.Join(down, ", ") + ")"
 	}

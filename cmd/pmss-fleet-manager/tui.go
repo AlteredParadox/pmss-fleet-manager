@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -32,6 +33,9 @@ import (
 // tuiCmd draws the fleet in the terminal. It is a client of the running
 // dashboard, not a second poller: one source of truth, and nothing new holds
 // the boxes' credentials.
+//
+// Exit codes: 0 the screen printed, 1 nothing could be fetched, 2 bad usage,
+// 3 -once printed the table but not the alerts.
 func tuiCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -61,17 +65,23 @@ func tuiCmd(args []string, stdout, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := tui.Run(ctx, tui.Options{
+	err = tui.Run(ctx, tui.Options{
 		API:     *api,
 		Login:   login,
 		Refresh: *refresh,
 		Once:    *once,
 		Out:     stdout,
-	}); err != nil {
-		// The error text can carry a status line or a JSON body from the
-		// dashboard; strip what a terminal would obey before printing it.
-		fmt.Fprintln(stderr, "tui:", tui.Clean(err.Error()))
-		return 1
+	})
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, tui.AlertsUnavailable):
+		// -once printed the table but not the alerts, and says so on stdout:
+		// a caller that checks the exit code must see the gap too.
+		return 3
 	}
-	return 0
+	// The error text can carry a status line or a JSON body from the
+	// dashboard; strip what a terminal would obey before printing it.
+	fmt.Fprintln(stderr, "tui:", tui.Clean(err.Error()))
+	return 1
 }
