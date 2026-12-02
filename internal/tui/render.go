@@ -1,0 +1,581 @@
+// pmss-fleet-manager — a single-pane dashboard for Pulsed Media seedboxes.
+// Copyright (C) 2026 AlteredParadox
+//
+// This program is free software: you can redistribute it and/or modify it
+// under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or (at your
+// option) any later version.
+//
+// This program is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+// for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+package tui
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"pmss-fleet-manager/internal/collect"
+	"pmss-fleet-manager/internal/store"
+)
+
+// Style is the only thing a renderer says about colour; the terminal layer
+// turns it into an escape sequence.
+type Style int
+
+const (
+	Plain Style = iota
+	Dim
+	Bold
+	Good
+	Warn
+	Bad
+	Selected
+)
+
+// Line is one row of the screen. Rendering never wraps: a terminal is a grid
+// of fixed rows, and a wrapped line would hide the row below it.
+type Line struct {
+	Text  string
+	Style Style
+}
+
+// column is one field of the fleet table. Width is the space it reserves;
+// Priority says which column goes first when the terminal is narrow. Only the
+// box name, the status and the alert count are allowed a priority of 0.
+type column struct {
+	title    string
+	width    int
+	priority int
+	value    func(collect.BoxState) string
+}
+
+var fleetColumns = []column{
+	{"BOX", 12, 0, func(b collect.BoxState) string { return b.Name }},
+	{"STATUS", 9, 0, func(b collect.BoxState) string { return statusText(b) }},
+	{"DISK", 16, 1, diskCell},
+	{"TRAFFIC", 14, 1, trafficCell},
+	{"IO", 6, 3, func(b collect.BoxState) string {
+		if !isOnline(b) {
+			return "-"
+		}
+		return fmt.Sprintf("%.1f%%", b.HostSys.CPUIOWaitPct)
+	}},
+	{"CPU", 4, 3, func(b collect.BoxState) string {
+		if !b.CPU.OK || !isOnline(b) {
+			return "-"
+		}
+		return fmt.Sprintf("%.0f%%", b.CPU.Pct)
+	}},
+	{"RAM", 4, 3, func(b collect.BoxState) string {
+		if !b.RAM.OK || !isOnline(b) {
+			return "-"
+		}
+		return fmt.Sprintf("%.0f%%", b.RAM.Pct)
+	}},
+	{"RATES", 16, 4, ratesCell},
+	{"TORR", 5, 5, func(b collect.BoxState) string {
+		if b.Qbt.Total > 0 {
+			return fmt.Sprint(b.Qbt.Total)
+		}
+		if b.Rt.Total > 0 {
+			return fmt.Sprint(b.Rt.Total)
+		}
+		return "-"
+	}},
+	{"ALERTS", 6, 0, func(collect.BoxState) string { return "" }},
+}
+
+// FleetScreen renders the table and the alert panel under it.
+func FleetScreen(f Fleet, alerts []store.Alert, width int, now time.Time, selected int) []Line {
+	lines := []Line{{Text: fleetHeader(f, width, now), Style: Bold}, {Text: "", Style: Plain}}
+
+	cols := fitColumns(fleetColumns, width)
+	head := make([]string, len(cols))
+	for i, c := range cols {
+		head[i] = pad(c.title, c.width)
+	}
+	lines = append(lines, Line{Text: strings.TrimRight(strings.Join(head, " "), " "), Style: Bold})
+
+	perBox := map[int64]int{}
+	for _, a := range alerts {
+		if a.Active {
+			perBox[a.BoxID]++
+		}
+	}
+	for i, box := range f.Boxes {
+		cells := make([]string, len(cols))
+		for i, c := range cols {
+			value := c.value(box)
+			if c.title == "ALERTS" {
+				if n := perBox[box.ID]; n > 0 {
+					value = fmt.Sprint(n)
+				} else {
+					value = "-"
+				}
+			}
+			if c.title == "DISK" || c.title == "TRAFFIC" || c.title == "ALERTS" {
+				cells[i] = rpad(value, c.width)
+			} else {
+				cells[i] = pad(value, c.width)
+			}
+		}
+		style := boxStyle(box)
+		if i == selected {
+			style = Selected
+		}
+		lines = append(lines, Line{
+			Text:  strings.TrimRight(strings.Join(cells, " "), " "),
+			Style: style,
+		})
+	}
+
+	lines = append(lines, Line{Text: "", Style: Plain})
+	lines = append(lines, alertLines(alerts, f, width, 8)...)
+	return lines
+}
+
+func fleetHeader(f Fleet, width int, now time.Time) string {
+	noun := "boxes"
+	if len(f.Boxes) == 1 {
+		noun = "box"
+	}
+	head := fmt.Sprintf("pmss fleet  %d %s  rev %d", len(f.Boxes), noun, f.Rev)
+	if f.AlertsUnacked > 0 {
+		head += fmt.Sprintf("  %d unacknowledged alerts", f.AlertsUnacked)
+	}
+	if f.MonitorOnly {
+		head += "  monitor-only"
+	}
+	left := head
+	right := now.Format("15:04:05")
+	if len(left)+len(right)+2 <= width {
+		return left + strings.Repeat(" ", width-len(left)-len(right)) + right
+	}
+	return left
+}
+
+// BoxScreen renders one box's full state. The fleet table answers "which";
+// this answers "what" without leaving the terminal.
+func BoxScreen(b collect.BoxState, alerts []store.Alert, width int, now time.Time) []Line {
+	lines := []Line{
+		{Text: fmt.Sprintf("%s  %s@%s:%d  %s", b.Name, b.User, b.Host, b.Port, statusText(b)), Style: Bold},
+		{Text: "", Style: Plain},
+	}
+	add := func(label, value string, style Style) {
+		if value == "" {
+			return
+		}
+		lines = append(lines, Line{Text: pad(label, 10) + value, Style: style})
+	}
+
+	add("last", fmt.Sprintf("poll %s ago (%d ms), last ok %s ago",
+		shortAge(now.Sub(b.LastPoll)), b.PollMs, shortAge(now.Sub(b.LastOK))), Dim)
+	if b.LastError != "" {
+		add("error", b.LastError, Bad)
+	}
+	add("disk", diskDetail(b), diskStyle(b.Disk))
+	add("traffic", trafficDetail(b), trafficStyle(b.Traffic))
+	add("rates", strings.TrimSpace(ratesDetail(b)), Plain)
+	add("cpu", cpuDetail(b), Plain)
+	add("ram", ramDetail(b), ramStyle(b.RAM))
+	add("host", hostDetail(b), Plain)
+	add("client", clientDetail(b), Plain)
+	add("docker", dockerDetail(b), dockerStyle(b.Docker))
+	add("apps", appsDetail(b), Plain)
+	add("plan", planDetail(b), Dim)
+
+	mine := make([]store.Alert, 0, len(alerts))
+	for _, a := range alerts {
+		if a.BoxID == b.ID && a.Active {
+			mine = append(mine, a)
+		}
+	}
+	if len(mine) > 0 {
+		lines = append(lines, Line{Text: "", Style: Plain})
+		lines = append(lines, Line{Text: "alerts", Style: Bold})
+		for _, a := range mine {
+			lines = append(lines, Line{Text: "  " + a.Title, Style: alertStyle(a)})
+		}
+	}
+	return lines
+}
+
+// alertLines prints the active alerts, newest first as the server ordered
+// them, with the box name the table already resolved.
+func alertLines(alerts []store.Alert, f Fleet, width int, limit int) []Line {
+	names := make(map[int64]string, len(f.Boxes))
+	for _, b := range f.Boxes {
+		names[b.ID] = b.Name
+	}
+	active := make([]store.Alert, 0, len(alerts))
+	for _, a := range alerts {
+		if a.Active {
+			active = append(active, a)
+		}
+	}
+	sort.SliceStable(active, func(i, j int) bool {
+		if active[i].Acked != active[j].Acked {
+			return !active[i].Acked
+		}
+		return active[i].UpdatedAt.After(active[j].UpdatedAt)
+	})
+	if len(active) == 0 {
+		return []Line{{Text: "no active alerts", Style: Dim}}
+	}
+	out := []Line{{Text: "alerts", Style: Bold}}
+	for i, a := range active {
+		if i == limit {
+			out = append(out, Line{Text: fmt.Sprintf("  and %d more", len(active)-limit), Style: Dim})
+			break
+		}
+		text := fmt.Sprintf("  %s  %s  %s", pad(names[a.BoxID], 12), severityLabel(a.Severity), a.Title)
+		out = append(out, Line{Text: truncate(text, width), Style: alertStyle(a)})
+	}
+	return out
+}
+
+// fitColumns drops whole columns until the table fits, never the name or the
+// status: without them the screen says nothing about which box is broken.
+func fitColumns(cols []column, width int) []column {
+	out := append([]column{}, cols...)
+	for len(out) > 3 {
+		total := len(out) - 1
+		for _, c := range out {
+			total += c.width
+		}
+		if total <= width {
+			return out
+		}
+		drop := -1
+		for i, c := range out {
+			if c.priority == 0 {
+				continue
+			}
+			if drop == -1 || c.priority > out[drop].priority {
+				drop = i
+			}
+		}
+		if drop == -1 {
+			return out
+		}
+		out = append(out[:drop], out[drop+1:]...)
+	}
+	return out
+}
+
+func isOnline(b collect.BoxState) bool { return b.Status == "online" }
+
+func statusText(b collect.BoxState) string {
+	if !b.Enabled {
+		return "disabled"
+	}
+	if b.Status == "" {
+		return "pending"
+	}
+	return b.Status
+}
+
+func boxStyle(b collect.BoxState) Style {
+	switch b.Status {
+	case "online":
+		if b.StatusReason != "" {
+			return Warn
+		}
+		return Good
+	case "degraded":
+		return Warn
+	case "offline":
+		return Bad
+	}
+	return Dim
+}
+
+func alertStyle(a store.Alert) Style {
+	if a.Acked {
+		return Dim
+	}
+	switch a.Severity {
+	case "bad":
+		return Bad
+	case "warn":
+		return Warn
+	}
+	return Plain
+}
+
+func severityLabel(s string) string {
+	switch s {
+	case "bad":
+		return "BAD "
+	case "warn":
+		return "WARN"
+	}
+	return "OK  "
+}
+
+func diskCell(b collect.BoxState) string {
+	if !b.Disk.OK {
+		return "-"
+	}
+	return fmt.Sprintf("%s/%s %.0f%%", humanBytes(b.Disk.UsedBytes), humanBytes(b.Disk.QuotaBytes), b.Disk.Pct)
+}
+
+func diskStyle(d collect.DiskState) Style {
+	switch {
+	case !d.OK:
+		return Dim
+	case d.Pct >= 95:
+		return Bad
+	case d.Pct >= 85:
+		return Warn
+	}
+	return Plain
+}
+
+func diskDetail(b collect.BoxState) string {
+	if !b.Disk.OK {
+		return "unknown"
+	}
+	out := fmt.Sprintf("%s of %s used (%.0f%%)", humanBytes(b.Disk.UsedBytes), humanBytes(b.Disk.QuotaBytes), b.Disk.Pct)
+	if b.Disk.FilesSoft > 0 {
+		out += fmt.Sprintf(", %s of %s files", humanCount(b.Disk.FilesUsed), humanCount(b.Disk.FilesSoft))
+	}
+	if b.Disk.BonusPct > 0 {
+		out += fmt.Sprintf(", bonus +%.0f%%", b.Disk.BonusPct)
+	}
+	if b.Disk.Source != "" {
+		out += " (" + b.Disk.Source + ")"
+	}
+	return out
+}
+
+func trafficCell(b collect.BoxState) string {
+	if !b.Traffic.OK {
+		return "-"
+	}
+	if b.Traffic.LimitBytes == 0 {
+		return fmt.Sprintf("%s out, no limit", humanBytes(b.Traffic.OutMonthBytes))
+	}
+	return fmt.Sprintf("%s/%s %.0f%%", humanBytes(b.Traffic.OutMonthBytes), humanBytes(b.Traffic.LimitBytes), b.Traffic.Pct)
+}
+
+func trafficStyle(t collect.TrafficState) Style {
+	switch {
+	case t.Throttled:
+		return Bad
+	case t.Pct >= 90:
+		return Warn
+	case !t.OK:
+		return Dim
+	}
+	return Plain
+}
+
+func trafficDetail(b collect.BoxState) string {
+	t := b.Traffic
+	if !t.OK {
+		return "unknown"
+	}
+	out := fmt.Sprintf("%s out, %s in", humanBytes(t.OutMonthBytes), humanBytes(t.InMonthBytes))
+	if t.LimitBytes > 0 {
+		out += fmt.Sprintf(" of %s (%.0f%%)", humanBytes(t.LimitBytes), t.Pct)
+	} else {
+		out += ", no limit"
+	}
+	if t.Throttled {
+		out += ", THROTTLED"
+	}
+	if t.CapMbit > 0 {
+		out += fmt.Sprintf(", cap %.0f Mbit/s", t.CapMbit)
+	}
+	return out + " (rolling 30 days)"
+}
+
+func ratesCell(b collect.BoxState) string {
+	if b.Rates.UpBps == 0 && b.Rates.DownBps == 0 {
+		return "-"
+	}
+	// No "/s" here: the column is 16 cells and the unit is the same for
+	// both figures, so the row would lose the direction word instead.
+	return fmt.Sprintf("%s up %s dn",
+		humanBytes(int64(b.Rates.UpBps)), humanBytes(int64(b.Rates.DownBps)))
+}
+
+func ratesDetail(b collect.BoxState) string {
+	out := fmt.Sprintf("up %s, down %s", humanRate(b.Rates.UpBps), humanRate(b.Rates.DownBps))
+	if b.Rates.Source != "" {
+		out += " (" + b.Rates.Source + ")"
+	}
+	return out
+}
+
+func cpuDetail(b collect.BoxState) string {
+	if !b.CPU.OK {
+		return "unknown"
+	}
+	out := fmt.Sprintf("%.0f%%", b.CPU.Pct)
+	if b.CPU.QuotaCPUs > 0 {
+		out += fmt.Sprintf(" of %.1f cores", b.CPU.QuotaCPUs)
+	}
+	if b.CPU.HostCPUs > 0 {
+		out += fmt.Sprintf(", host %.0f%% busy of %d", b.CPU.HostPct, b.CPU.HostCPUs)
+	}
+	if b.HostSys.CPUIOWaitPct > 0 {
+		out += fmt.Sprintf(", iowait %.1f%%", b.HostSys.CPUIOWaitPct)
+	}
+	return out
+}
+
+func ramDetail(b collect.BoxState) string {
+	r := b.RAM
+	if !r.OK {
+		return "unknown"
+	}
+	out := fmt.Sprintf("%s of %s (%.0f%%)", humanBytes(r.RSSBytes), humanBytes(r.LimitBytes), r.Pct)
+	if r.CacheBytes > 0 {
+		out += ", " + humanBytes(r.CacheBytes) + " cache"
+	}
+	if r.Pids > 0 {
+		out += fmt.Sprintf(", %d pids", r.Pids)
+	}
+	if r.OOMKnown && r.OOMKills > 0 {
+		out += fmt.Sprintf(", %d OOM kills", r.OOMKills)
+	}
+	return out
+}
+
+func ramStyle(r collect.RAMState) Style {
+	switch {
+	case !r.OK:
+		return Dim
+	case r.OOMKnown && r.OOMKills > 0:
+		return Bad
+	case r.Pct >= 90:
+		return Warn
+	}
+	return Plain
+}
+
+func hostDetail(b collect.BoxState) string {
+	h := b.HostSys
+	out := fmt.Sprintf("load %.1f %.1f %.1f", h.Load1, h.Load5, h.Load15)
+	if h.NCPU > 0 {
+		out += fmt.Sprintf(" on %d cores", h.NCPU)
+	}
+	if h.UptimeSec > 0 {
+		out += ", up " + shortAge(time.Duration(h.UptimeSec)*time.Second)
+	}
+	if h.IOWait.N60 > 0 {
+		out += fmt.Sprintf(", iowait 15m %.1f%% 60m %.1f%%", h.IOWait.Avg15, h.IOWait.Avg60)
+	}
+	if h.Distro != "" {
+		out += ", " + h.Distro
+	}
+	return out
+}
+
+func clientDetail(b collect.BoxState) string {
+	q := b.Qbt
+	if !q.Enabled {
+		if b.Rt.Enabled {
+			return fmt.Sprintf("rtorrent, %d torrents", b.Rt.Total)
+		}
+		return "none enabled"
+	}
+	if !q.ProcessUp {
+		return "qBittorrent not running"
+	}
+	out := "qBittorrent"
+	if q.Version != "" {
+		out += " " + q.Version
+	}
+	out += fmt.Sprintf(", %d torrents (%d leech, %d seed)", q.Total, q.Leeching, q.Seeding)
+	if q.Errored > 0 {
+		out += fmt.Sprintf(", %d errored", q.Errored)
+	}
+	if q.Connection != "" {
+		out += ", " + q.Connection
+	}
+	if q.UpdateAvail {
+		out += ", update available"
+	}
+	if q.RestartNeeded {
+		out += ", restart to apply"
+	}
+	if q.Error != "" {
+		out += ": " + q.Error
+	}
+	return out
+}
+
+func dockerDetail(b collect.BoxState) string {
+	d := b.Docker
+	if !d.Enabled {
+		return ""
+	}
+	if !d.Reachable {
+		if d.Error != "" {
+			return "unreachable: " + d.Error
+		}
+		return "unreachable"
+	}
+	out := fmt.Sprintf("%d running, %d stopped", d.Running, d.Stopped)
+	if d.Driver != "" {
+		out += ", " + d.Driver
+	}
+	if d.Version != "" {
+		out += ", " + d.Version
+	}
+	return out
+}
+
+func dockerStyle(d collect.DockerState) Style {
+	switch {
+	case !d.Enabled:
+		return Dim
+	case !d.Reachable:
+		return Bad
+	case d.Stopped > 0:
+		return Warn
+	}
+	return Plain
+}
+
+func appsDetail(b collect.BoxState) string {
+	var down []string
+	for _, app := range b.Apps.Apps {
+		if app.Watched && !app.Running {
+			down = append(down, app.Name)
+		}
+	}
+	if len(b.Apps.Watched) == 0 {
+		return ""
+	}
+	out := strings.Join(b.Apps.Watched, ", ")
+	if len(down) > 0 {
+		out += " (down: " + strings.Join(down, ", ") + ")"
+	}
+	return out
+}
+
+func planDetail(b collect.BoxState) string {
+	var parts []string
+	if b.Plan != "" {
+		parts = append(parts, b.Plan)
+	}
+	if b.Renewal != "" {
+		parts = append(parts, "renews "+b.Renewal)
+	}
+	if b.Service != nil && b.Service.Monthly > 0 {
+		parts = append(parts, fmt.Sprintf("%.2f %s/month", b.Service.Monthly, b.Service.Currency))
+	}
+	return strings.Join(parts, ", ")
+}

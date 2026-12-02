@@ -60,6 +60,12 @@ PMSS "month" counters are a rolling 30-day window, not a billing cycle. The UI s
 - `internal/alerts` rule evaluation, dedup, auto-resolve, ack; per-container alerts capped at 20 per box plus one aggregate (an open one still failing is always kept), resolved rows bounded per box by the store's prune
 - `internal/api` HTTP JSON API, SSE, embedded static UI
 - `internal/web` the vanilla JS/CSS frontend (no build step)
+- `internal/tui` the terminal client behind `pmss-fleet-manager tui`: a read-only
+  reader of the running instance's own `/api/state`, `/api/alerts` and
+  `/api/boxes/{id}`, with plain ANSI output and no terminal library. It polls
+  rather than holding the SSE stream open: a screen that redraws every few
+  seconds does not need an event feed, and a dropped connection cannot leave it
+  stale without saying so
 
 ## Security
 

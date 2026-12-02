@@ -1,0 +1,75 @@
+// pmss-fleet-manager — a single-pane dashboard for Pulsed Media seedboxes.
+// Copyright (C) 2026 AlteredParadox
+//
+// This program is free software: you can redistribute it and/or modify it
+// under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or (at your
+// option) any later version.
+//
+// This program is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+// for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"pmss-fleet-manager/internal/tui"
+)
+
+// tuiCmd draws the fleet in the terminal. It is a client of the running
+// dashboard, not a second poller: one source of truth, and nothing new holds
+// the boxes' credentials.
+func tuiCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	api := fs.String("api", envOr("PMSS_API", "http://127.0.0.1:8080"), "dashboard address (or set PMSS_API)")
+	auth := fs.String("auth", "", "dashboard login as user:password, when it runs with -auth")
+	authFile := fs.String("auth-file", "", "file holding that login as user:password, e.g. a container secret")
+	refresh := fs.Duration("refresh", 5*time.Second, "how often to read the dashboard")
+	once := fs.Bool("once", false, "print one screen as plain text and exit; implied when stdout is not a terminal")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "tui: unexpected argument %q\n", fs.Arg(0))
+		return 2
+	}
+
+	// The same rule as the server's: a login file that is configured must
+	// yield a usable login, and it warns when others can read it.
+	login, warning, err := loginFrom(*auth, *authFile)
+	if err != nil {
+		fmt.Fprintln(stderr, "tui:", err)
+		return 2
+	}
+	if warning != "" {
+		fmt.Fprintln(stderr, "tui:", warning)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := tui.Run(ctx, tui.Options{
+		API:     *api,
+		Login:   login,
+		Refresh: *refresh,
+		Once:    *once,
+		Out:     stdout,
+	}); err != nil {
+		fmt.Fprintln(stderr, "tui:", err)
+		return 1
+	}
+	return 0
+}

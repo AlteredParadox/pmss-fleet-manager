@@ -296,6 +296,34 @@ Flags, or the matching environment variables `PMSS_LISTEN`, `PMSS_DATA`,
 | `-previous-secret-file` | none | when changing or removing the secret: file holding the one the credentials are encrypted with now, or set `PMSS_SECRET_PREVIOUS`; for one start |
 | `-forget-encrypted-credentials` | off | after losing the secret: remove every stored credential that does not decrypt, then start |
 
+### TUI
+
+`pmss-fleet-manager tui` draws the fleet in the terminal. It is a **read-only
+client of the running dashboard's own API**: the same numbers as the web page,
+no second poller, and nothing new that holds the boxes' credentials.
+
+```
+./pmss-fleet-manager -data ~/.config/pmss-fleet-manager &   # the dashboard
+./pmss-fleet-manager tui                                   # 127.0.0.1:8080
+./pmss-fleet-manager tui -api http://nas:8080 -auth me:secret
+./pmss-fleet-manager tui -once                             # one screen, no terminal
+```
+
+`j`/`k` or the arrows move, `enter` opens a box, `b` goes back, `r` refreshes,
+`?` shows the keys, `q` quits. `-once` prints the same table as plain text and
+exits, which is what a cron job, a `| grep` or a test wants; it is implied when
+stdout is not a terminal. `-refresh` sets the poll interval (5s by default),
+`-api` and `-auth`/`-auth-file` point it at another instance.
+
+The table never drops the box name, its status or its alert count: those are
+what the screen is for, and a narrow terminal loses the rates and the torrent
+count first. The detail page reads `GET /api/boxes/{id}` for the same box, so
+it shows what the dashboard has, including the plan, the traffic window and the
+last error.
+
+It is not a way to run the dashboard without it: the poller, the store and the
+SSH credentials stay on the server side, in one place.
+
 ### Encrypting stored credentials
 
 Box SSH passwords, qBittorrent WebUI passwords and the Pulsed Media API key
