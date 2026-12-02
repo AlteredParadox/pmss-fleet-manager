@@ -40,11 +40,29 @@ const (
 	Selected
 )
 
+// Cell is a run of text with one style. A line is a list of cells, so one row
+// can colour its status without colouring the numbers next to it.
+type Cell struct {
+	Text  string
+	Style Style
+}
+
 // Line is one row of the screen. Rendering never wraps: a terminal is a grid
 // of fixed rows, and a wrapped line would hide the row below it.
 type Line struct {
-	Text  string
-	Style Style
+	Cells []Cell
+}
+
+// L is a line of one cell, for the many rows that have a single style.
+func L(text string, style Style) Line { return Line{Cells: []Cell{{Text: text, Style: style}}} }
+
+// String is the row without styling, for logs and tests.
+func (l Line) String() string {
+	var b strings.Builder
+	for _, cell := range l.Cells {
+		b.WriteString(cell.Text)
+	}
+	return b.String()
 }
 
 // column is one field of the fleet table. Width is the space it reserves;
@@ -58,24 +76,24 @@ type column struct {
 }
 
 var fleetColumns = []column{
-	{"BOX", 12, 0, func(b collect.BoxState) string { return b.Name }},
+	{"BOX", 16, 0, func(b collect.BoxState) string { return b.Name }},
 	{"STATUS", 9, 0, func(b collect.BoxState) string { return statusText(b) }},
 	{"DISK", 16, 1, diskCell},
 	{"TRAFFIC", 14, 1, trafficCell},
 	{"IO", 6, 3, func(b collect.BoxState) string {
-		if !isOnline(b) {
+		if !hasData(b) {
 			return "-"
 		}
 		return fmt.Sprintf("%.1f%%", b.HostSys.CPUIOWaitPct)
 	}},
 	{"CPU", 4, 3, func(b collect.BoxState) string {
-		if !b.CPU.OK || !isOnline(b) {
+		if !b.CPU.OK || !hasData(b) {
 			return "-"
 		}
 		return fmt.Sprintf("%.0f%%", b.CPU.Pct)
 	}},
 	{"RAM", 4, 3, func(b collect.BoxState) string {
-		if !b.RAM.OK || !isOnline(b) {
+		if !b.RAM.OK || !hasData(b) {
 			return "-"
 		}
 		return fmt.Sprintf("%.0f%%", b.RAM.Pct)
@@ -95,14 +113,17 @@ var fleetColumns = []column{
 
 // FleetScreen renders the table and the alert panel under it.
 func FleetScreen(f Fleet, alerts []store.Alert, width int, now time.Time, selected int) []Line {
-	lines := []Line{{Text: fleetHeader(f, width, now), Style: Bold}, {Text: "", Style: Plain}}
+	lines := []Line{L(fleetHeader(f, width, now), Bold), {}}
 
 	cols := fitColumns(fleetColumns, width)
-	head := make([]string, len(cols))
+	head := Line{}
 	for i, c := range cols {
-		head[i] = pad(c.title, c.width)
+		if i > 0 {
+			head.Cells = append(head.Cells, Cell{Text: " ", Style: Plain})
+		}
+		head.Cells = append(head.Cells, Cell{Text: pad(c.title, c.width), Style: Bold})
 	}
-	lines = append(lines, Line{Text: strings.TrimRight(strings.Join(head, " "), " "), Style: Bold})
+	lines = append(lines, head)
 
 	perBox := map[int64]int{}
 	for _, a := range alerts {
@@ -111,35 +132,68 @@ func FleetScreen(f Fleet, alerts []store.Alert, width int, now time.Time, select
 		}
 	}
 	for i, box := range f.Boxes {
-		cells := make([]string, len(cols))
-		for i, c := range cols {
-			value := c.value(box)
-			if c.title == "ALERTS" {
-				if n := perBox[box.ID]; n > 0 {
-					value = fmt.Sprint(n)
-				} else {
-					value = "-"
-				}
+		row := Line{}
+		for j, c := range cols {
+			if j > 0 {
+				row.Cells = append(row.Cells, Cell{Text: " ", Style: Plain})
 			}
-			if c.title == "DISK" || c.title == "TRAFFIC" || c.title == "ALERTS" {
-				cells[i] = rpad(value, c.width)
-			} else {
-				cells[i] = pad(value, c.width)
+			value, style := fleetCell(c, box, perBox[box.ID])
+			text := pad(value, c.width)
+			if c.title == "DISK" || c.title == "TRAFFIC" || c.title == "ALERTS" || c.title == "CPU" || c.title == "RAM" || c.title == "TORR" {
+				text = rpad(value, c.width)
 			}
+			row.Cells = append(row.Cells, Cell{Text: text, Style: style})
 		}
-		style := boxStyle(box)
 		if i == selected {
-			style = Selected
+			// The cursor paints the whole row, separators included, or the
+			// highlight reads as a row of disconnected blocks.
+			for k := range row.Cells {
+				row.Cells[k].Style = Selected
+			}
 		}
-		lines = append(lines, Line{
-			Text:  strings.TrimRight(strings.Join(cells, " "), " "),
-			Style: style,
-		})
+		lines = append(lines, row)
 	}
 
-	lines = append(lines, Line{Text: "", Style: Plain})
-	lines = append(lines, alertLines(alerts, f, width, 8)...)
-	return lines
+	lines = append(lines, Line{})
+	return append(lines, alertLines(alerts, f, width, 8)...)
+}
+
+// fleetCell returns one column's text and its style. The style is per value:
+// a box that is online does not paint its disk use green, and a disk at 89%
+// says so on its own.
+func fleetCell(c column, box collect.BoxState, alertCount int) (string, Style) {
+	switch c.title {
+	case "STATUS":
+		return statusText(box), boxStyle(box)
+	case "DISK":
+		return diskCell(box), diskStyle(box.Disk)
+	case "TRAFFIC":
+		return trafficCell(box), trafficStyle(box.Traffic)
+	case "IO":
+		style := Plain
+		if box.HostSys.CPUIOWaitPct >= 20 {
+			style = Warn
+		}
+		return c.value(box), style
+	case "CPU":
+		style := Plain
+		if box.CPU.Pct >= 90 {
+			style = Warn
+		}
+		return c.value(box), style
+	case "RAM":
+		style := Plain
+		if box.RAM.Pct >= 90 {
+			style = Warn
+		}
+		return c.value(box), style
+	case "ALERTS":
+		if alertCount > 0 {
+			return fmt.Sprint(alertCount), Warn
+		}
+		return "-", Dim
+	}
+	return c.value(box), Plain
 }
 
 func fleetHeader(f Fleet, width int, now time.Time) string {
@@ -166,14 +220,21 @@ func fleetHeader(f Fleet, width int, now time.Time) string {
 // this answers "what" without leaving the terminal.
 func BoxScreen(b collect.BoxState, alerts []store.Alert, width int, now time.Time) []Line {
 	lines := []Line{
-		{Text: fmt.Sprintf("%s  %s@%s:%d  %s", b.Name, b.User, b.Host, b.Port, statusText(b)), Style: Bold},
-		{Text: "", Style: Plain},
+		{Cells: []Cell{
+			{Text: b.Name + "  ", Style: Bold},
+			{Text: fmt.Sprintf("%s@%s:%d  ", b.User, b.Host, b.Port), Style: Dim},
+			{Text: statusText(b), Style: boxStyle(b)},
+		}},
+		{},
 	}
 	add := func(label, value string, style Style) {
 		if value == "" {
 			return
 		}
-		lines = append(lines, Line{Text: pad(label, 10) + value, Style: style})
+		lines = append(lines, Line{Cells: []Cell{
+			{Text: pad(label, 10), Style: Dim},
+			{Text: value, Style: style},
+		}})
 	}
 
 	add("last", fmt.Sprintf("poll %s ago (%d ms), last ok %s ago",
@@ -199,13 +260,27 @@ func BoxScreen(b collect.BoxState, alerts []store.Alert, width int, now time.Tim
 		}
 	}
 	if len(mine) > 0 {
-		lines = append(lines, Line{Text: "", Style: Plain})
-		lines = append(lines, Line{Text: "alerts", Style: Bold})
+		lines = append(lines, Line{}, L("alerts", Bold))
 		for _, a := range mine {
-			lines = append(lines, Line{Text: "  " + a.Title, Style: alertStyle(a)})
+			lines = append(lines, L("  "+alertTitle(a, b.Name), alertStyle(a)))
 		}
 	}
 	return lines
+}
+
+// alertTitle drops the box prefix the dashboard puts on a title ("luonto — "),
+// because every screen that shows an alert already has a box column or a box
+// heading next to it.
+func alertTitle(a store.Alert, box string) string {
+	if box == "" {
+		return a.Title
+	}
+	for _, sep := range []string{" — ", " - ", ": "} {
+		if strings.HasPrefix(a.Title, box+sep) {
+			return strings.TrimPrefix(a.Title, box+sep)
+		}
+	}
+	return a.Title
 }
 
 // alertLines prints the active alerts, newest first as the server ordered
@@ -228,16 +303,20 @@ func alertLines(alerts []store.Alert, f Fleet, width int, limit int) []Line {
 		return active[i].UpdatedAt.After(active[j].UpdatedAt)
 	})
 	if len(active) == 0 {
-		return []Line{{Text: "no active alerts", Style: Dim}}
+		return []Line{L("no active alerts", Dim)}
 	}
-	out := []Line{{Text: "alerts", Style: Bold}}
+	out := []Line{L("alerts", Bold)}
 	for i, a := range active {
 		if i == limit {
-			out = append(out, Line{Text: fmt.Sprintf("  and %d more", len(active)-limit), Style: Dim})
+			out = append(out, L(fmt.Sprintf("  and %d more", len(active)-limit), Dim))
 			break
 		}
-		text := fmt.Sprintf("  %s  %s  %s", pad(names[a.BoxID], 12), severityLabel(a.Severity), a.Title)
-		out = append(out, Line{Text: truncate(text, width), Style: alertStyle(a)})
+		title := alertTitle(a, names[a.BoxID])
+		out = append(out, Line{Cells: []Cell{
+			{Text: "  " + pad(names[a.BoxID], 16) + "  ", Style: Dim},
+			{Text: severityLabel(a.Severity) + "  ", Style: alertStyle(a)},
+			{Text: truncate(title, width-22), Style: alertStyle(a)},
+		}})
 	}
 	return out
 }
@@ -272,6 +351,12 @@ func fitColumns(cols []column, width int) []column {
 }
 
 func isOnline(b collect.BoxState) bool { return b.Status == "online" }
+
+// hasData is true while the last poll still describes the box. A degraded box
+// has an alert, not a missing measurement; an offline one has neither.
+func hasData(b collect.BoxState) bool {
+	return b.Status == "online" || b.Status == "degraded"
+}
 
 func statusText(b collect.BoxState) string {
 	if !b.Enabled {

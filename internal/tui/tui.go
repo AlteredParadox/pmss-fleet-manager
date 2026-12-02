@@ -107,7 +107,7 @@ func fetch(ctx context.Context, c *Client, boxID int64) (snapshot, error) {
 func PlainText(lines []Line) string {
 	var b strings.Builder
 	for _, line := range lines {
-		b.WriteString(strings.TrimRight(line.Text, " "))
+		b.WriteString(strings.TrimRight(line.String(), " "))
 		b.WriteString("\n")
 	}
 	return b.String()
@@ -191,9 +191,9 @@ func runInteractive(ctx context.Context, client *Client, opts Options) error {
 		}
 		var lines []Line
 		if last.err != nil {
-			lines = append(lines, Line{Text: "! " + last.err.Error(), Style: Bad})
+			lines = append(lines, L("! "+last.err.Error(), Bad))
 			if last.at.IsZero() || last.fleet.Boxes == nil {
-				lines = append(lines, Line{Text: "  retrying every " + opts.Refresh.String(), Style: Dim})
+				lines = append(lines, L("  retrying every "+opts.Refresh.String(), Dim))
 			}
 		}
 		if view == "box" && last.box.ID != 0 {
@@ -201,14 +201,14 @@ func runInteractive(ctx context.Context, client *Client, opts Options) error {
 		} else {
 			lines = append(lines, FleetScreen(last.fleet, last.alerts, width, last.at, selected)...)
 		}
-		lines = append(lines, Line{Text: ""})
+		lines = append(lines, Line{})
 		if help {
 			lines = append(lines, []Line{
-				{Text: "keys  j/k or arrows move  enter open  b back  g/G top/bottom  r refresh  q quit", Style: Dim},
-				{Text: "       -once prints the same screen without a terminal", Style: Dim},
+				L("keys  j/k or arrows move  enter open  b back  g/G top/bottom  r refresh  q quit", Dim),
+				L("       -once prints the same screen without a terminal", Dim),
 			}...)
 		} else {
-			lines = append(lines, Line{Text: "j/k move  enter open  b back  r refresh  ? help  q quit", Style: Dim})
+			lines = append(lines, L("j/k move  enter open  b back  r refresh  ? help  q quit", Dim))
 		}
 		if offset > 0 && offset >= len(lines) {
 			offset = len(lines) - 1

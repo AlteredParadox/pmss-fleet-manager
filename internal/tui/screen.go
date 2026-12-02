@@ -74,11 +74,19 @@ func drawScreen(lines []Line, width, height, offset int) {
 		fmt.Fprintf(&b, "\x1b[%d;1H", row+1)
 		index := offset + row
 		if index < len(lines) {
-			line := lines[index]
-			if code := sgr(line.Style); code != "" {
-				b.WriteString(code)
+			remaining := width
+			for _, cell := range lines[index].Cells {
+				if remaining <= 0 {
+					break
+				}
+				if code := sgr(cell.Style); code != "" {
+					b.WriteString(code)
+				}
+				text := truncate(cell.Text, remaining)
+				b.WriteString(text)
+				b.WriteString(sgrReset)
+				remaining -= runeLen(text)
 			}
-			b.WriteString(truncate(line.Text, width))
 		}
 		b.WriteString(sgrReset)
 		b.WriteString("\x1b[K")
