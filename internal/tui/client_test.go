@@ -17,6 +17,7 @@
 package tui
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -276,6 +277,12 @@ func TestStatusTextIsSanitized(t *testing.T) {
 			return
 		}
 		defer conn.Close()
+		// The transport drops an answer that arrives before it has sent the
+		// request: it reads it as data on an idle connection. Reading the
+		// request first keeps the reason phrase on the response.
+		if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+			return
+		}
 		_, _ = io.WriteString(conn,
 			"HTTP/1.1 500 boom\x1b[2J\x07\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 	}()
