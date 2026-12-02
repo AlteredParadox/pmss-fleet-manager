@@ -150,12 +150,13 @@ func (c *Client) get(ctx context.Context, path string, dst any) error {
 		var e struct {
 			Error string `json:"error"`
 		}
+		// Go keeps the reason phrase verbatim, and a server can put anything
+		// there. The message goes to a terminal, so both halves are cleaned.
+		status := sanitize(resp.Status)
 		if json.Unmarshal(body, &e) == nil && e.Error != "" {
-			// The message goes to a terminal, so it must not carry an escape
-			// sequence; a server is remote input like any other.
-			return fmt.Errorf("%s: %s", resp.Status, sanitize(e.Error))
+			return fmt.Errorf("%s: %s", status, sanitize(e.Error))
 		}
-		return errors.New(resp.Status)
+		return errors.New(status)
 	}
 	if err := json.Unmarshal(body, dst); err != nil {
 		return fmt.Errorf("%s: %w", u.Redacted(), err)

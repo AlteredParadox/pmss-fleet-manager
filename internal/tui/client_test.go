@@ -19,6 +19,8 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -255,6 +257,42 @@ func TestAPIAddressRejectsEmbeddedCredentials(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), "s3cret") {
 			t.Fatalf("the error repeats the password: %v", err)
+		}
+	}
+}
+
+func TestStatusTextIsSanitized(t *testing.T) {
+	// Go keeps the reason phrase verbatim, so it is remote text like any
+	// other. A raw listener can put bytes there that httptest cannot.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(conn,
+			"HTTP/1.1 500 boom\x1b[2J\x07\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+	}()
+
+	client, err := New("http://"+ln.Addr().String(), "")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, err = client.State(context.Background())
+	if err == nil {
+		t.Fatal("a 500 was accepted")
+	}
+	if !strings.Contains(err.Error(), "500") {
+		t.Fatalf("the status is missing from %q", err.Error())
+	}
+	for _, r := range err.Error() {
+		if r < 0x20 || r == 0x7f {
+			t.Fatalf("the error carries a control character: %q", err.Error())
 		}
 	}
 }

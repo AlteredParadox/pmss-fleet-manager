@@ -18,6 +18,7 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -304,5 +305,48 @@ func TestFrameClearsBeforeWriting(t *testing.T) {
 
 	if !strings.Contains(frame, now.Format("15:04:05")) {
 		t.Fatalf("the clock is not in the frame:\n%q", frame)
+	}
+}
+
+func TestPublishNeverBlocks(t *testing.T) {
+	ch := make(chan snapshot, 1)
+	ch <- snapshot{} // full: the screen has not caught up
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 100000; i++ {
+			publish(ch, snapshot{})
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("publish blocked; the poller would stop")
+	}
+
+	// With nobody reading, the newest answer is the one that stays.
+	newest := snapshot{at: time.Unix(42, 0)}
+	publish(ch, newest)
+	if got := <-ch; !got.at.Equal(newest.at) {
+		t.Fatalf("the queue kept an older snapshot: %v", got.at)
+	}
+}
+
+func TestPinnedPanelCountsWhatItHides(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	var alerts []store.Alert
+	for i := 0; i < 5; i++ {
+		alerts = append(alerts, store.Alert{
+			ID: int64(i + 1), BoxID: 1, Severity: "warn", Title: fmt.Sprintf("alert %d", i),
+			Active: true, UpdatedAt: now.Add(time.Duration(i) * time.Minute),
+		})
+	}
+	panel := alertLines(alerts, fleetFixture(), 100, 2)
+	if len(panel) != 4 {
+		t.Fatalf("pinned panel has %d lines, want heading, two alerts and a count", len(panel))
+	}
+	if !strings.Contains(panel[3].String(), "and 3 more") {
+		t.Fatalf("the panel hides three alerts without saying so: %q", panel[3].String())
 	}
 }

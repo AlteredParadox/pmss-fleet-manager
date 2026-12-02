@@ -68,7 +68,9 @@ func tuiCmd(args []string, stdout, stderr io.Writer) int {
 		Once:    *once,
 		Out:     stdout,
 	}); err != nil {
-		fmt.Fprintln(stderr, "tui:", err)
+		// The error text can carry a status line or a JSON body from the
+		// dashboard; strip what a terminal would obey before printing it.
+		fmt.Fprintln(stderr, "tui:", tui.Clean(err.Error()))
 		return 1
 	}
 	return 0

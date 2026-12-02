@@ -210,14 +210,7 @@ func runInteractive(ctx context.Context, client *Client, opts Options) error {
 			case <-wake:
 			}
 			snap, _ := fetch(ctx, client, want.Load())
-			select {
-			case updates <- snap:
-			default:
-				// One is already queued and it is older than this one: drop
-				// that one, not the answer just read.
-				<-updates
-				updates <- snap
-			}
+			publish(updates, snap)
 		}
 	}()
 	select {
@@ -264,10 +257,9 @@ func runInteractive(ctx context.Context, client *Client, opts Options) error {
 
 			rows := FleetRows(last.fleet, last.alerts, width, selected)
 			panel := alertPanel(last.alerts, last.fleet, width, 8, last.alertsErr)
-			short := panel
-			if len(short) > 4 {
-				short = short[:4] // heading, two alerts, "and N more"
-			}
+			// The pinned panel is four lines: a heading, two alerts and the
+			// count of the rest. Ask for two, so the count is there.
+			short := alertLines(last.alerts, last.fleet, width, 2)
 
 			// Short fleet: the alerts sit right under the rows, where the eye
 			// looks for them. Long fleet: the panel is pinned to the bottom,
@@ -286,6 +278,12 @@ func runInteractive(ctx context.Context, client *Client, opts Options) error {
 			bottom = append(bottom, footer...)
 			visible := height - len(top) - len(bottom)
 			offset = scrollTo(offset, selected, visible)
+			if maxOffset := len(rows) - visible; offset > maxOffset {
+				offset = maxOffset
+			}
+			if offset < 0 {
+				offset = 0
+			}
 			drawFrame(top, rows, bottom, width, height, offset)
 			return
 		}
@@ -339,6 +337,9 @@ func runInteractive(ctx context.Context, client *Client, opts Options) error {
 			}
 			mergeSnapshot(&last, snap)
 			applyDetail(&last, openID, snap)
+			// A poll can shrink the fleet below the cursor; clamp here, not
+			// only on the next key press, or the screen shows blank rows.
+			clampSelection()
 			draw()
 		case <-resizes:
 			draw()
@@ -405,6 +406,23 @@ func runInteractive(ctx context.Context, client *Client, opts Options) error {
 			}
 			draw()
 		}
+	}
+}
+
+// publish hands a snapshot to the screen without ever blocking. This is the
+// only sender, so after a non-blocking drain the buffer is empty and the send
+// cannot wait; a plain receive on a full-then-emptied channel could, if the
+// screen took the queued item between the two steps.
+func publish(ch chan snapshot, snap snapshot) {
+	select {
+	case <-ch: // discard the older answer, if one is queued
+	default:
+	}
+	select {
+	case ch <- snap:
+	default:
+		// The screen was faster than the drain; the next tick is seconds
+		// away, and this answer is already superseded.
 	}
 }
 
