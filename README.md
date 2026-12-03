@@ -1560,7 +1560,7 @@ every PR and `make license-headers` stamps any new file.
 
 ## Status
 
-1.26.0 is the current release. The code was written against five real Pulsed
+1.27.0 is the current release. The code was written against five real Pulsed
 Media boxes (KVM, Dragon-R, Mesitorvi N100, M1000) running PMSS with
 qBittorrent 5.2.x and 5.3.x and reviewed as described under *Security and hardening*.
 Other setups should work but have not been tried. Issues and pull requests
@@ -1571,6 +1571,37 @@ checksums, and a matching container image on GHCR.
 
 Newest first; each release's full notes are on the
 [releases page](https://github.com/AlteredParadox/pmss-fleet-manager/releases).
+
+**1.27.0**
+
+- **New: `pmss-fleet-manager tui`, the fleet in a terminal** (#241, by
+  vasilvestre). A read-only client of the running dashboard's own API
+  (`/api/state`, `/api/alerts`, `/api/boxes/{id}`): the same numbers as
+  the web page, no second poller, and no box credentials held a second
+  time. It has no write path: no actions, no acknowledgements. The fleet
+  table keeps the box name, status and alert count at any width and drops
+  rates and the torrent count first; `enter` opens a box's detail page
+  (disk, traffic window, CPU/RAM, host load and iowait, clients,
+  containers, watched apps, plan, last error). On the detail page an
+  unmeasured CPU, iowait, rate or torrent count reads as unknown rather
+  than zero, and a failed refresh keeps the last good fleet with its age. See *TUI* above.
+- **`tui -once`, `-json` and `-box`, for scripts and agents** (#241, by
+  vasilvestre). `-once` prints the table as plain text and exits (implied
+  when stdout is not a terminal). `-json` prints the decoded fleet and
+  alerts, and `-json -box <name or id>` one box with only its alerts; a
+  failed alert read is the field `alerts_error`, not an empty list. Exit
+  codes: 0 printed, 1 nothing could be fetched, 2 bad usage, 3 `-once`
+  printed the table but not the alerts.
+- **The TUI's login stays on TLS.** `-auth`/`-auth-file` are only sent
+  over `https://` or to loopback, credentials in the `-api` URL are
+  refused, and redirects are not followed. Remote text (box names, alert
+  titles, errors, the HTTP status line) is stripped of terminal control
+  characters before it is printed; `-json` escapes C0 only, so a program
+  that prints the document to a terminal should strip C1 and DEL itself.
+- **Detail page follow-ups** (#242): an empty iowait window shows `-`
+  rather than `0.0%`, a running qBittorrent whose WebUI did not answer
+  shows "not responding" rather than a zero torrent count, and the host
+  and apps lines say why a box has no data.
 
 **1.26.0**
 

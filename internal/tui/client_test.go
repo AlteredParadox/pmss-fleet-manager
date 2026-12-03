@@ -47,7 +47,7 @@ func fleetFixture() Fleet {
 				Traffic: collect.TrafficState{OK: true, OutMonthBytes: 1 << 40, LimitBytes: 4 << 40, Pct: 25},
 				CPU:     collect.CPUState{OK: true, Pct: 8, HostCPUs: 13},
 				RAM:     collect.RAMState{OK: true, RSSBytes: 5 << 30, LimitBytes: 8 << 30, Pct: 63},
-				Qbt:     collect.QbtState{Enabled: true, ProcessUp: true, Total: 735},
+				Qbt:     collect.QbtState{Enabled: true, ProcessUp: true, Reachable: true, Total: 735},
 				Docker:  collect.DockerState{Enabled: true, Reachable: true, Running: 9},
 			},
 			{
