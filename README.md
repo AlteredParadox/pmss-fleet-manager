@@ -296,6 +296,66 @@ Flags, or the matching environment variables `PMSS_LISTEN`, `PMSS_DATA`,
 | `-previous-secret-file` | none | when changing or removing the secret: file holding the one the credentials are encrypted with now, or set `PMSS_SECRET_PREVIOUS`; for one start |
 | `-forget-encrypted-credentials` | off | after losing the secret: remove every stored credential that does not decrypt, then start |
 
+### TUI
+
+![Terminal fleet view: five boxes with status, disk, traffic, iowait, CPU/RAM, rates and alerts](/AlteredParadox/pmss-fleet-manager/raw/main/docs/screenshot-tui.png)
+
+`pmss-fleet-manager tui` draws the fleet in the terminal. It is a **read-only
+client of the running dashboard's own API**: the same numbers as the web page,
+no second poller, and nothing new that holds the boxes' credentials.
+
+```
+./pmss-fleet-manager -data ~/.config/pmss-fleet-manager &   # the dashboard
+./pmss-fleet-manager tui                                   # 127.0.0.1:8080
+./pmss-fleet-manager tui -api https://nas:8080 -auth-file ~/.config/pmss-fleet-manager/api-auth
+./pmss-fleet-manager tui -once                             # one screen, no terminal
+./pmss-fleet-manager tui -json                             # the fleet, for a script
+./pmss-fleet-manager tui -json -box luonto                 # one box's detail
+```
+
+`j`/`k` or the arrows move, `enter` opens a box, `b` goes back, `r` refreshes,
+`?` shows the keys, `q` quits. `-once` prints the same table as plain text and
+exits, which is what a cron job, a `| grep` or a test wants; it is implied when
+stdout is not a terminal. `-refresh` sets the poll interval (5s by default),
+`-api` and `-auth`/`-auth-file` point it at another instance.
+
+The table never drops the box name, its status or its alert count: those are
+what the screen is for, and a narrow terminal loses the rates and the torrent
+count first. The detail page reads `GET /api/boxes/{id}` for the same box, so
+it shows what the dashboard has, including the plan, the traffic window and the
+last error.
+
+`-json` prints the structures the screen is built from (`fleet` and `alerts`,
+or `box` when `-box` names one by name or id) and exits. It is the third face
+of the same read-only client: no terminal codes, no writes, and
+`encoding/json` escapes C0 (ESC, tab, CR). C1, DEL and the bidi overrides come
+through as the API sent them, so a program that prints the document to a
+terminal should strip or escape those first. An agent gets the fields the web
+page has without a `curl` next to the binary. A box document carries that
+box's alerts, not the fleet's, and a failed alert read is reported as
+`alerts_error` rather than an empty list, which is also how a caller should
+check `alerts`, since `null` and `[]` both appear. A box the dashboard has not
+polled yet has no state of its own; the document then carries the fleet row, so
+`id`, `name` and `status` (`pending`) still say which box was asked for. A
+document that printed exits 0 even then, so a caller can read the field
+instead of treating the answer as lost; `-once` has no such field and exits 3
+for the same condition.
+
+Two limits of `-box` are worth knowing. The fleet-wide alert list stops at 200
+rows, so a box document can miss alerts past that cap, and `alerts_error` is
+the only sign of a failed read. A name that matches more than one box resolves
+to the first one listed, and a name that is all digits shadows the box with that
+id, since `-box` tries names before ids and no value forces the id lookup.
+
+A login is only sent over `https://`, or to `127.0.0.1` / `localhost`: over
+cleartext to another machine the password is on the wire, so the client refuses
+that combination rather than warn. The dashboard binds loopback by default, so
+the usual setup needs no login at all. Redirects are refused: a proxy that
+answers 3xx is an error, not a hop that would repeat the login elsewhere.
+
+It is not a way to run the dashboard without it: the poller, the store and the
+SSH credentials stay on the server side, in one place.
+
 ### Encrypting stored credentials
 
 Box SSH passwords, qBittorrent WebUI passwords and the Pulsed Media API key
