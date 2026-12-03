@@ -308,6 +308,14 @@ func TestAnUnreadableProcessListDoesNotCallAnAppDown(t *testing.T) {
 	if got := appsDetail(box); strings.Contains(got, "down") || !strings.Contains(got, "unknown") {
 		t.Fatalf("appsDetail = %q, want unknown rather than down", got)
 	}
+	// A list that was read but cut short is just as partial: the reason
+	// must not claim the list went unread.
+	truncated := collect.BoxState{Apps: collect.AppsState{
+		OK: true, ArgsKnown: true, Truncated: true, Watched: []string{"autobrr"},
+	}}
+	if got := appsDetail(truncated); !strings.Contains(got, "unknown: the process list was incomplete") {
+		t.Fatalf("appsDetail on a truncated list = %q", got)
+	}
 	box.Apps.ArgsKnown = true
 	box.Apps.Apps = []collect.AppView{{Key: "autobrr", Name: "autobrr", Watched: true}}
 	if got := appsDetail(box); !strings.Contains(got, "down: autobrr") {
@@ -518,7 +526,7 @@ func TestPinnedPanelCountsWhatItHides(t *testing.T) {
 func TestNeverReachedBoxDoesNotLookMeasured(t *testing.T) {
 	// Polled, and every poll failed: LastPoll is set, no measurement exists.
 	box := collect.BoxState{ID: 1, Name: "seven", Status: "offline", LastPoll: time.Now()}
-	if got := hostDetail(box); got != "not polled yet" {
+	if got := hostDetail(box); got != "never reachable yet" {
 		t.Fatalf("hostDetail = %q with no successful poll", got)
 	}
 	screen := render(BoxScreen(box, nil, 100, time.Now()))
@@ -545,5 +553,20 @@ func TestOnceFailsWhenOnlyTheAlertsAreMissing(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "luonto") {
 		t.Fatalf("the table was not printed:\n%s", out.String())
+	}
+}
+
+func TestAnEmptyIOWaitWindowIsNotZero(t *testing.T) {
+	// A reboot after a polling gap: the hour holds samples, the last 15
+	// minutes none. The 15-minute mean is unknown, not a measured 0%.
+	box := collect.BoxState{ID: 1, Name: "seven", Status: "online", LastPoll: time.Now(), LastOK: time.Now()}
+	box.HostSys.IOWait = collect.IOWaitState{Avg60: 4.2, N60: 12}
+	got := hostDetail(box)
+	if !strings.Contains(got, "iowait 15m - 60m 4.2%") {
+		t.Fatalf("hostDetail = %q, want an unknown 15-minute window", got)
+	}
+	box.HostSys.IOWait.N15, box.HostSys.IOWait.Avg15 = 3, 0
+	if got := hostDetail(box); !strings.Contains(got, "iowait 15m 0.0% 60m 4.2%") {
+		t.Fatalf("hostDetail = %q, want a measured zero once the window has samples", got)
 	}
 }

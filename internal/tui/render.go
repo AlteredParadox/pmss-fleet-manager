@@ -632,9 +632,13 @@ func ramStyle(r collect.RAMState) Style {
 func hostDetail(b collect.BoxState) string {
 	h := b.HostSys
 	// A poll that failed sets LastPoll and leaves HostSys empty: gate on
-	// LastOK, not on whether a poll was ever attempted.
+	// LastOK, not on whether a poll was ever attempted, and use the same
+	// words as the "last" line for each case.
 	if b.LastOK.IsZero() {
-		return "not polled yet"
+		if b.LastPoll.IsZero() {
+			return "not polled yet"
+		}
+		return "never reachable yet"
 	}
 	out := fmt.Sprintf("load %.1f %.1f %.1f", h.Load1, h.Load5, h.Load15)
 	if h.NCPU > 0 {
@@ -644,7 +648,11 @@ func hostDetail(b collect.BoxState) string {
 		out += ", up " + shortAge(time.Duration(h.UptimeSec)*time.Second)
 	}
 	if h.IOWait.N60 > 0 {
-		out += fmt.Sprintf(", iowait 15m %.1f%% 60m %.1f%%", h.IOWait.Avg15, h.IOWait.Avg60)
+		// Each window has its own sample count: after a reboot that follows a
+		// polling gap the 15-minute window can be empty while the hour is not,
+		// and an empty window is unknown, not 0%.
+		out += ", iowait 15m " + windowAvg(h.IOWait.Avg15, h.IOWait.N15) +
+			" 60m " + windowAvg(h.IOWait.Avg60, h.IOWait.N60)
 	}
 	if h.Distro != "" {
 		out += ", " + h.Distro
@@ -657,9 +665,9 @@ func clientDetail(b collect.BoxState) string {
 		return "none enabled"
 	}
 	if b.Qbt.Enabled && b.Rt.Enabled {
-		// A box can run both clients; reporting only one hides its torrents.
-		// A quiet second client is still the second line, unless neither
-		// answers: then the first one to break says why.
+		// A box can run both clients; reporting only one hides its torrents,
+		// and a broken qBittorrent must not hide a working rTorrent. Each
+		// enabled client gets its own half of the line.
 		q, r := qbtLine(b), rtLine(b)
 		if q != "" && r != "" {
 			return q + "; " + r
@@ -672,7 +680,7 @@ func clientDetail(b collect.BoxState) string {
 	return qbtLine(b)
 }
 
-// rtLine is rTorrent's half of the client line, empty when it answers. An
+// rtLine is rTorrent's half of the client line, empty when it is not enabled. An
 // unreachable or stopped client has no torrent count to show, and its Total
 // is zero: say why instead of "0 torrents".
 func rtLine(b collect.BoxState) string {
@@ -691,7 +699,7 @@ func rtLine(b collect.BoxState) string {
 	return fmt.Sprintf("rtorrent, %d torrents", b.Rt.Total)
 }
 
-// qbtLine is qBittorrent's half of the client line, empty when it answers.
+// qbtLine is qBittorrent's half of the client line, empty when it is not enabled.
 func qbtLine(b collect.BoxState) string {
 	q := b.Qbt
 	if !q.Enabled {
@@ -756,6 +764,15 @@ func dockerStyle(d collect.DockerState) Style {
 	return Plain
 }
 
+// windowAvg prints a mean over a window, or "-" when the window holds no
+// sample, the same rule as the web page's iowait cell.
+func windowAvg(avg float64, n int) string {
+	if n <= 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%.1f%%", avg)
+}
+
 func appsDetail(b collect.BoxState) string {
 	if len(b.Apps.Watched) == 0 {
 		return ""
@@ -764,7 +781,7 @@ func appsDetail(b collect.BoxState) string {
 	if !b.Apps.Reliable() {
 		// A watched app missing from a partial process list is not proof it
 		// stopped, and the alert engine does not treat it as one either.
-		return out + " (unknown: the process list was not read)"
+		return out + " (unknown: the process list was incomplete)"
 	}
 	var down []string
 	for _, app := range b.Apps.Apps {
