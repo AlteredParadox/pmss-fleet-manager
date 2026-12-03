@@ -1582,9 +1582,9 @@ Newest first; each release's full notes are on the
   table keeps the box name, status and alert count at any width and drops
   rates and the torrent count first; `enter` opens a box's detail page
   (disk, traffic window, CPU/RAM, host load and iowait, clients,
-  containers, watched apps, plan, last error). Missing data reads as
-  unknown, not zero, and a failed refresh keeps the last good fleet with
-  its age. See *TUI* above.
+  containers, watched apps, plan, last error). On the detail page an
+  unmeasured CPU, iowait, rate or torrent count reads as unknown rather
+  than zero, and a failed refresh keeps the last good fleet with its age. See *TUI* above.
 - **`tui -once`, `-json` and `-box`, for scripts and agents** (#241, by
   vasilvestre). `-once` prints the table as plain text and exits (implied
   when stdout is not a terminal). `-json` prints the decoded fleet and
