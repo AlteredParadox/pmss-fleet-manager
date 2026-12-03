@@ -1577,7 +1577,10 @@ Newest first; each release's full notes are on the
 - Dependency updates only: modernc.org/sqlite 1.63.0 (#239, with the
   third-party notices regenerated to match), cross-spawn 7.1.2 for the
   frontend lint tooling (#243), and the workflows' sonarqube-scan-action
-  8.5.1 (#240). No behaviour changes.
+  8.5.1 (#240). No new features. SQLite 1.63.0's own changes (a
+  connection's mutex mode, zero-length BLOBs) do not reach the dashboard,
+  which uses it through `database/sql` with one connection and has no BLOB
+  columns.
 
 **1.27.0**
 
