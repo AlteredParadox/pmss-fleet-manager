@@ -712,6 +712,16 @@ func qbtLine(b collect.BoxState) string {
 	if q.Version != "" {
 		out += " " + q.Version
 	}
+	if !q.Reachable {
+		// The poller fills the counts only after the WebUI answered: a process
+		// that is up behind a WebUI that did not answer has no count to show,
+		// the same rule as rtLine.
+		out += " not responding"
+		if q.Error != "" {
+			out += ": " + q.Error
+		}
+		return out
+	}
 	out += fmt.Sprintf(", %d torrents (%d leech, %d seed)", q.Total, q.Leeching, q.Seeding)
 	if q.Errored > 0 {
 		out += fmt.Sprintf(", %d errored", q.Errored)

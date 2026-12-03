@@ -361,7 +361,7 @@ func TestStoppedOrUnreachableRtIsNotZeroTorrents(t *testing.T) {
 
 func TestBothClientsAreReported(t *testing.T) {
 	box := collect.BoxState{ID: 1, Name: "luonto"}
-	box.Qbt = collect.QbtState{Enabled: true, ProcessUp: true, Total: 700}
+	box.Qbt = collect.QbtState{Enabled: true, ProcessUp: true, Reachable: true, Total: 700}
 	box.Rt = collect.RtState{Enabled: true, Reachable: true, Total: 12}
 	got := clientDetail(box)
 	if !strings.Contains(got, "700 torrents") || !strings.Contains(got, "12 torrents") {
@@ -376,8 +376,19 @@ func TestBothClientsAreReported(t *testing.T) {
 
 	box.Qbt = collect.QbtState{Enabled: true}
 	box.Rt = collect.RtState{Enabled: true, Disabled: true}
-	if got := clientDetail(box); !strings.Contains(got, "not running") && !strings.Contains(got, "stopped") {
-		t.Fatalf("neither client answering shows %q, want a reason", got)
+	if got := clientDetail(box); !strings.Contains(got, "qBittorrent not running") || !strings.Contains(got, "rtorrent stopped") {
+		t.Fatalf("neither client answering shows %q, want both reasons", got)
+	}
+}
+
+func TestUnreachableQbtShowsNoCount(t *testing.T) {
+	// Process up, WebUI did not answer: the poller left the counts at zero,
+	// which is not a measurement.
+	box := collect.BoxState{ID: 1, Name: "luonto"}
+	box.Qbt = collect.QbtState{Enabled: true, ProcessUp: true, Version: "v5.0.1", Error: "login failed"}
+	got := clientDetail(box)
+	if strings.Contains(got, "torrents") || !strings.Contains(got, "qBittorrent v5.0.1 not responding: login failed") {
+		t.Fatalf("clientDetail = %q, want not responding without a count", got)
 	}
 }
 
