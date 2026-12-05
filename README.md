@@ -1576,10 +1576,11 @@ Newest first; each release's full notes are on the
 
 - Dependency updates only: modernc.org/sqlite 1.64.0 (#247, with the
   third-party notices regenerated to match in #248) and ESLint 10.16.0 for
-  the frontend lint tooling (#246). No new features. Of SQLite 1.64.0's own
-  changes, only faster row scanning on Go 1.27 reaches the dashboard, and
-  it scans the same values; the dashboard prepares no statements and does
-  not use the driver interfaces directly.
+  the frontend lint tooling (#246). No new features. SQLite 1.64.0 scans rows
+  faster on Go 1.27 and allocates less per `Exec`, with the same values
+  scanned; its other changes (persistent prepared statements, finalizing
+  statements on a connection's close) do not reach the dashboard, which
+  prepares no statements and goes through `database/sql`.
 
 **1.27.1**
 
