@@ -1560,7 +1560,7 @@ every PR and `make license-headers` stamps any new file.
 
 ## Status
 
-1.27.2 is the current release. The code was written against five real Pulsed
+1.27.3 is the current release. The code was written against five real Pulsed
 Media boxes (KVM, Dragon-R, Mesitorvi N100, M1000) running PMSS with
 qBittorrent 5.2.x and 5.3.x and reviewed as described under *Security and hardening*.
 Other setups should work but have not been tried. Issues and pull requests
@@ -1571,6 +1571,19 @@ checksums, and a matching container image on GHCR.
 
 Newest first; each release's full notes are on the
 [releases page](https://github.com/AlteredParadox/pmss-fleet-manager/releases).
+
+**1.27.3**
+
+- Go 1.27.5, for six standard-library advisories govulncheck reported
+  against 1.27.4: GO-2026-7037, GO-2026-7049 and GO-2026-7051 in
+  `net/http`, GO-2026-7052 in its HTTP/2 code, GO-2026-7039 in
+  `mime/multipart` and GO-2026-7038 in `encoding/json`. (#252)
+- Dependency updates: golang.org/x/crypto 0.60.0 and golang.org/x/sys
+  0.51.0 (#250, with the third-party notices regenerated to match in #253),
+  and actions/setup-node 7.2.0 in CI (#251). No new features. x/crypto
+  0.60.0 no longer re-checks an already accepted SSH host key on a re-key;
+  the dashboard's check only compares the key with the pinned one, so its
+  answer is the same.
 
 **1.27.2**
 
