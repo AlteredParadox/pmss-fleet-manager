@@ -30,6 +30,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 	"unicode/utf8"
 	"unsafe"
@@ -126,16 +127,22 @@ func TestLogin204(t *testing.T) {
 	}
 }
 
-// A response over maxBody is an explicit error, not a truncated body that
-// then fails to decode; one of exactly maxBody still reads.
+// A response over its cap is an explicit error, not a truncated body that
+// then fails to decode; one of exactly the cap still reads. The torrent list
+// has its own, larger cap, which the other endpoints do not get.
 func TestOversizeResponse(t *testing.T) {
+	const open = `{"torrents":{`
+	var extra int // bytes the maindata body is over maxSyncBody
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v2/app/version", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("v5.1.2" + strings.Repeat(" ", maxBody-len("v5.1.2"))))
 	})
+	mux.HandleFunc("/api/v2/app/preferences", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"dht":true` + strings.Repeat(" ", maxBody-len(`{"dht":true`)) + "}"))
+	})
 	mux.HandleFunc("/api/v2/sync/maindata", func(w http.ResponseWriter, r *http.Request) {
-		// maxBody+1 bytes of valid JSON: cut at maxBody it would no longer parse.
-		w.Write([]byte(`{"torrents":{` + strings.Repeat(" ", maxBody-len(`{"torrents":{`)-1) + "}}"))
+		// Valid JSON throughout: cut at the cap it would no longer parse.
+		w.Write([]byte(open + strings.Repeat(" ", maxSyncBody+extra-len(open)-2) + "}}"))
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -144,8 +151,128 @@ func TestOversizeResponse(t *testing.T) {
 	if v, err := c.Version(context.Background()); err != nil || v != "v5.1.2" {
 		t.Fatalf("body of exactly maxBody: %q %v", v, err)
 	}
-	if _, err := c.MainData(context.Background()); err == nil || !strings.Contains(err.Error(), "larger than 16 MiB") {
+	if _, err := c.Preferences(context.Background()); err == nil || !strings.Contains(err.Error(), "larger than 16 MiB") {
+		t.Fatalf("want a size error from a buffered endpoint, got %v", err)
+	}
+	if md, err := c.MainData(context.Background()); err != nil || len(md.Torrents) != 0 {
+		t.Fatalf("maindata of exactly maxSyncBody: %v", err)
+	}
+	c.ResetSync()
+	extra = 1
+	if _, err := c.MainData(context.Background()); err == nil || !strings.Contains(err.Error(), "sync/maindata: the response is larger than 64 MiB") {
 		t.Fatalf("want a size error, got %v", err)
+	}
+	// The refused response left nothing behind: the next one is read whole.
+	extra = 0
+	if _, err := c.MainData(context.Background()); err != nil {
+		t.Fatalf("after an oversize response: %v", err)
+	}
+}
+
+// The cap is reported as the cap wherever the read crosses it, also in
+// whitespace after the closing brace, and not as trailing data; a real
+// extra token still is (fred review on PR 260).
+func TestSyncCapAfterTheObject(t *testing.T) {
+	_, err := decodeMainData(&capReader{r: iotest.OneByteReader(strings.NewReader("{} ")), left: 2}, MaxTorrents)
+	if !errors.Is(err, errSyncTooLarge) {
+		t.Fatalf("want the size error, got %v", err)
+	}
+	if d, err := decodeMainData(&capReader{r: iotest.OneByteReader(strings.NewReader(`{"rid":3} `)), left: 10}, MaxTorrents); err != nil || d.rid != 3 {
+		t.Fatalf("a body of exactly the cap: %+v %v", d, err)
+	}
+	if _, err := decodeMainData(strings.NewReader(`{} {}`), MaxTorrents); err == nil || !strings.Contains(err.Error(), "trailing data") {
+		t.Fatalf("want trailing data, got %v", err)
+	}
+}
+
+// A full list well past the 16 MiB every other answer is held to is read:
+// 9,000 torrents at about 2 KiB each, the shape reported in issue #259.
+// The delta that follows merges into it as usual.
+func TestLargeTorrentList(t *testing.T) {
+	const n = 9000
+	hash := func(i int) string { return fmt.Sprintf("%040x", i+1) }
+	var full strings.Builder
+	full.WriteString(`{"categories":{},"full_update":true,"rid":1,"server_state":{"connection_status":"connected"},"tags":[],"torrents":{`)
+	pad := strings.Repeat("x", 1800) // the fields the dashboard does not keep
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			full.WriteByte(',')
+		}
+		fmt.Fprintf(&full, `"%s":{"added_on":%d,"magnet_uri":"magnet:?xt=urn:btih:%s&dn=%s","name":"torrent %d","size":%d,"state":"stalledUP","upspeed":0}`, hash(i), 1700000000+i, hash(i), pad, i, 1000+i)
+	}
+	full.WriteString(`},"trackers":{}}`)
+	if full.Len() <= maxBody {
+		t.Fatalf("the list is %d bytes: not past maxBody, so it proves nothing", full.Len())
+	}
+	var calls int
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v2/sync/maindata", func(w http.ResponseWriter, r *http.Request) {
+		if calls++; calls == 1 {
+			io.WriteString(w, full.String())
+			return
+		}
+		fmt.Fprintf(w, `{"rid":2,"torrents":{"%s":{"upspeed":77}},"torrents_removed":["%s"]}`, hash(0), hash(1))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	addr := srv.Listener.Addr().String()
+	c := New(func(ctx context.Context) (net.Conn, error) { return net.Dial("tcp", addr) }, "127.0.0.1:1", "", "")
+	md, err := c.MainData(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := md.Torrents[hash(n-1)]; len(md.Torrents) != n || last.Name != fmt.Sprintf("torrent %d", n-1) || last.Size != int64(1000+n-1) || md.ServerState.ConnectionStatus != "connected" {
+		t.Fatalf("%d torrents, last %+v, server %+v", len(md.Torrents), last, md.ServerState)
+	}
+	md, err = c.MainData(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first := md.Torrents[hash(0)]; len(md.Torrents) != n-1 || first.UPSpeed != 77 || first.Name != "torrent 0" {
+		t.Fatalf("delta on the large view: %d torrents, first %+v", len(md.Torrents), first)
+	}
+}
+
+// The streamed read keeps the refusal handling of every other call: a 403
+// is buffered and answered with one login, and the list is then read from
+// the retry. A body that ends early is an error and leaves no view behind.
+func TestSyncStreamReloginAndCutOff(t *testing.T) {
+	var logins, syncs int
+	cut := false
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v2/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		logins++
+		http.SetCookie(w, &http.Cookie{Name: "SID", Value: "s"})
+		w.Write([]byte("Ok."))
+	})
+	mux.HandleFunc("/api/v2/sync/maindata", func(w http.ResponseWriter, r *http.Request) {
+		syncs++
+		if _, err := r.Cookie("SID"); err != nil {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		body := `{"rid":1,"full_update":true,"torrents":{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{"name":"A"}}}`
+		if cut {
+			body = body[:len(body)-20]
+		}
+		io.WriteString(w, body)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	addr := srv.Listener.Addr().String()
+	c := New(func(ctx context.Context) (net.Conn, error) { return net.Dial("tcp", addr) }, "127.0.0.1:1", "u", "p")
+	md, err := c.MainData(context.Background())
+	if err != nil || len(md.Torrents) != 1 || logins != 1 || syncs != 2 {
+		t.Fatalf("%+v %v, %d logins, %d sync requests", md, err, logins, syncs)
+	}
+	c.ResetSync()
+	cut = true
+	if _, err := c.MainData(context.Background()); err == nil || !strings.Contains(err.Error(), "qbittorrent: sync/maindata:") {
+		t.Fatalf("want a decode error for the cut-off body, got %v", err)
+	}
+	cut = false
+	if md, err := c.MainData(context.Background()); err != nil || len(md.Torrents) != 1 {
+		t.Fatalf("after the cut-off body: %+v %v", md, err)
 	}
 }
 

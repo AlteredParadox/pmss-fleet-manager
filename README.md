@@ -1414,8 +1414,15 @@ These are the design decisions that came out of it.
   beyond that wherever it came from; the small-reply SSH calls (socket
   tables, folder listings, job scripts) have their own output budgets;
   an SSH key file must be a regular file under 64 KiB, checked before it
-  is opened, so a misconfigured path cannot stall a dial. The Docker container list is bounded
-  by that body cap and a container count, not per container (names,
+  is opened, so a misconfigured path cannot stall a dial. A qBittorrent
+  torrent list is read as a stream of at most 64 MiB and 20 000 torrents
+  (every other WebUI answer: 16 MiB); reading a real list costs about its
+  own size in memory (18 MiB at the peak for a 14.5 MiB list), freed once
+  it is merged. The cap bounds the bytes, not the shape: a WebUI that
+  answers with a single value as large as the cap, which only a broken or
+  compromised client would, costs about four times the cap for that one
+  request (256 MiB measured), per box and until the request ends. The Docker container list is bounded
+  by its own 16 MiB response cap and a container count, not per container (names,
   ports): only your own account's daemon writes it, and the cap keeps it
   finite; the alerts it feeds are capped per box (above), and resolved
   alerts are kept 30 days and at most 500 per box.
