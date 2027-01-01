@@ -377,7 +377,7 @@ sub seg_end {
   ($seg, $trunc) = ("", 0);
   return unless $s =~ /\S/;
   if ($mode eq "progress") {
-    if ($s =~ /^\s*[\d,]+\s+\d+%/) { $last = $s }
+    if ($s =~ /^\s*[\d,]+B?\s+\d+%/) { $last = $s }
     elsif ($s =~ /^skipping non-regular file/) { $skipped++ }
     elsif ($s =~ / exists \(type change\)$/) { $conflicts++ }
     elsif ($s =~ / exists( \([a-z ]+\))?$/) { $kept++ }
