@@ -1567,7 +1567,7 @@ every PR and `make license-headers` stamps any new file.
 
 ## Status
 
-1.27.3 is the current release. The code was written against five real Pulsed
+1.27.4 is the current release. The code was written against five real Pulsed
 Media boxes (KVM, Dragon-R, Mesitorvi N100, M1000) running PMSS with
 qBittorrent 5.2.x and 5.3.x and reviewed as described under *Security and hardening*.
 Other setups should work but have not been tried. Issues and pull requests
@@ -1578,6 +1578,35 @@ checksums, and a matching container image on GHCR.
 
 Newest first; each release's full notes are on the
 [releases page](https://github.com/AlteredParadox/pmss-fleet-manager/releases).
+
+**1.27.4**
+
+- **Fixed: a qBittorrent holding more than about 8,000 torrents showed as
+  not responding** (#260, issue #259). Every WebUI answer shared one 16 MiB
+  cap, and a full torrent list is about 2 KiB per torrent on qBittorrent
+  5.2, so the cap was reached well short of the 20 000 torrents a box may
+  hold. The box was then degraded with no torrents, and only when a full
+  list was needed, so it could look healthy until the dashboard or the
+  client restarted. The torrent list now has its own cap of 64 MiB and is
+  decoded while it arrives instead of being held whole, which also takes
+  less memory for a list that fit before (18 MiB at the peak instead of
+  47 MiB for a 14.5 MiB list). A list over the cap is refused as too large,
+  by name. Every other answer keeps the 16 MiB cap; what an answer as large
+  as the new cap can cost is under *Security and hardening* ("Bounded
+  everything").
+- **Fixed: no progress for a copy between boxes on rsync 3.5.2** (#261).
+  That release writes a `B` after the byte count of its progress line and
+  the rate in powers of 1000, which neither the copy's runner nor the
+  dashboard read: such a copy showed no progress and finished without its
+  size and file count. Both shapes are read now, and the `??:??:??` time
+  rsync 3.5.3 shows while nothing is moving. Debian 12's rsync on the
+  boxes (3.2.7, or 3.5.0 from its security updates) was not affected; it
+  showed up in CI, whose runner moved to 3.5.2.
+- Dependency updates: golang.org/x/crypto 0.62.0 (#255, with the
+  third-party notices regenerated to match in #262), which reorders the
+  default SSH key exchanges and removes none; the Go 1.27 builder image's
+  digest (#257); and, for the tooling, ESLint 10.17.0 (#256) and
+  sonarqube-scan-action 9.0.0 (#258).
 
 **1.27.3**
 
