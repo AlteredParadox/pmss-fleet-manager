@@ -159,6 +159,16 @@ func TestXferCapProgress(t *testing.T) {
 	if got := readFile(t, filepath.Join(dir, "skipped")); got != "2\n" {
 		t.Errorf("skipped = %q", got)
 	}
+	// rsync 3.5.2 writes a B after the byte count (its own output).
+	dir = runCap(t, "progress", func(w *os.File) {
+		w.WriteString("skipping non-regular file \"l\"\n\r         32,768B   1%      0B/s    0:00:00  \r      3,145,733B  99%    445MB/s    0:00:00 (xfr#2, to-chk=0/5)\n")
+	})
+	if got := readFile(t, filepath.Join(dir, "progress")); got != "      3,145,733B  99%    445MB/s    0:00:00 (xfr#2, to-chk=0/5)\n" {
+		t.Errorf("progress from rsync 3.5.2 = %q", got)
+	}
+	if got := readFile(t, filepath.Join(dir, "skipped")); got != "1\n" {
+		t.Errorf("skipped = %q", got)
+	}
 }
 
 // Existing files kept (mode keep) are counted by the shape of rsync's

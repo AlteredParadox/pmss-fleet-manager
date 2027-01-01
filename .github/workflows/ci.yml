@@ -63,7 +63,8 @@ jobs:
       # The box-to-box copy tests run the real job scripts locally against
       # rsync and rrsync (Ubuntu's rsync package ships /usr/bin/rrsync);
       # with CI set they fail rather than skip when a tool is missing.
-      # ubuntu-latest carries a current rsync (3.4.1 on 26.04); the boxes'
+      # ubuntu-latest carries a current rsync (3.5.2 on 26.04, whose progress
+      # line differs from 3.5.0's); the boxes'
       # Debian 12's is covered by the rsync-debian-12 job below.
       - name: Install rsync
         run: sudo apt-get install -y --no-install-recommends rsync

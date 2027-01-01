@@ -274,14 +274,17 @@ func (c *Client) Close() {
 // doResp sends a URL-encoded form (or a bare request when form is nil).
 func (c *Client) doResp(ctx context.Context, method, path string, form url.Values) (int, []byte, *http.Response, error) {
 	if form == nil {
-		return c.send(ctx, method, path, "", nil)
+		return c.send(ctx, method, path, "", nil, nil)
 	}
-	return c.send(ctx, method, path, "application/x-www-form-urlencoded", []byte(form.Encode()))
+	return c.send(ctx, method, path, "application/x-www-form-urlencoded", []byte(form.Encode()), nil)
 }
 
 // send is the one place a request leaves the client: cookie, Referer and
 // Origin are set here, and the response body is capped. body may be nil.
-func (c *Client) send(ctx context.Context, method, path, ctype string, body []byte) (int, []byte, *http.Response, error) {
+// With a sink, a 2xx body is handed to it as a stream capped at maxSyncBody
+// instead of being returned; any other status is buffered as usual, so the
+// caller's handling of a refusal does not change.
+func (c *Client) send(ctx context.Context, method, path, ctype string, body []byte, sink bodySink) (int, []byte, *http.Response, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -305,8 +308,11 @@ func (c *Client) send(ctx context.Context, method, path, ctype string, body []by
 		return 0, nil, nil, err
 	}
 	defer resp.Body.Close()
+	if sink != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return resp.StatusCode, nil, resp, sink(&capReader{r: resp.Body, left: maxSyncBody})
+	}
 	// One byte over the cap tells a body that was cut off from one that
-	// fits: a truncated maindata would otherwise fail as malformed JSON.
+	// fits: a truncated answer would otherwise fail as malformed JSON.
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err == nil && len(b) > maxBody {
 		return resp.StatusCode, nil, resp, fmt.Errorf("qbittorrent: response from %s is larger than %d MiB", path, maxBody>>20)
@@ -314,10 +320,46 @@ func (c *Client) send(ctx context.Context, method, path, ctype string, body []by
 	return resp.StatusCode, b, resp, err
 }
 
-// maxBody bounds any one response. A maindata for a few thousand torrents
-// is a few MiB; every poller may hold one of these at once. A larger
-// response is an error, never silently truncated.
+// maxBody bounds any one buffered response: every answer but the torrent
+// list, which is read as a stream (maxSyncBody). A larger response is an
+// error, never silently truncated.
 const maxBody = 16 << 20
+
+// maxSyncBody bounds a sync/maindata response. qBittorrent 5.2 sends about
+// 2 KiB per torrent in a full list (17.5 MiB for 8,922 torrents, issue
+// #259), so MaxTorrents of them come to about 40 MiB; the rest is headroom
+// for long names, paths and tracker lists. The response is decoded while it
+// arrives and never held whole: what a poller keeps of it is the torrent
+// entries, and only until they are merged into the view: 18 MiB at the
+// peak for a 14.5 MiB list. Every poller may be reading one of these at
+// once. The cap bounds the bytes, not their shape: one JSON value as large
+// as the cap is buffered whole by the decoder, which grows by doubling, and
+// then copied, about four times the cap (256 MiB measured) for that one
+// request. Only a broken or hostile WebUI answers like that.
+const maxSyncBody = 64 << 20
+
+// bodySink consumes a response body as a stream.
+type bodySink func(io.Reader) error
+
+// errSyncTooLarge is what a sync/maindata response over maxSyncBody fails
+// with, whatever the decoder was in the middle of.
+var errSyncTooLarge = fmt.Errorf("the response is larger than %d MiB; a torrent list that large is not supported", maxSyncBody>>20)
+
+// capReader passes on at most left bytes and then fails, where an
+// io.LimitReader would report an early end: a body that was cut off must
+// not read as malformed JSON.
+type capReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (c *capReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if c.left -= int64(n); c.left < 0 {
+		return 0, errSyncTooLarge
+	}
+	return n, err
+}
 
 // attempt runs one login and publishes its outcome as a new generation.
 // Caller holds guard.loginMu.
@@ -432,10 +474,12 @@ func (c *Client) call(ctx context.Context, method, path string, form url.Values,
 	return c.callBody(ctx, method, path, ctype, payload, out)
 }
 
-// callBody is call for an arbitrary request body (multipart uploads).
+// callBody is call for an arbitrary request body (multipart uploads). An
+// out that is a bodySink receives a 2xx body as a stream.
 func (c *Client) callBody(ctx context.Context, method, path, ctype string, payload []byte, out any) error {
+	sink, _ := out.(bodySink)
 	gen := c.curGen()
-	code, body, _, err := c.send(ctx, method, path, ctype, payload)
+	code, body, _, err := c.send(ctx, method, path, ctype, payload, sink)
 	if err != nil {
 		return err
 	}
@@ -447,7 +491,7 @@ func (c *Client) callBody(ctx context.Context, method, path, ctype string, paylo
 		if err := c.loginAfter(ctx, gen); err != nil {
 			return err
 		}
-		code, body, _, err = c.send(ctx, method, path, ctype, payload)
+		code, body, _, err = c.send(ctx, method, path, ctype, payload, sink)
 		if err != nil {
 			return err
 		}
@@ -461,7 +505,7 @@ func (c *Client) callBody(ctx context.Context, method, path, ctype string, paylo
 	if code < 200 || code >= 300 {
 		return &HTTPError{Path: path, Code: code, Body: clipBody(body)}
 	}
-	if out == nil {
+	if out == nil || sink != nil {
 		return nil
 	}
 	if s, ok := out.(*string); ok {
@@ -578,13 +622,17 @@ func (c *Client) MainData(ctx context.Context) (*MainData, error) {
 	if c.sync.torrents == nil {
 		rid = 0
 	}
-	var raw string
-	if err := c.call(ctx, http.MethodGet, "/api/v2/sync/maindata?rid="+strconv.FormatInt(rid, 10), nil, &raw); err != nil {
-		return nil, err
-	}
-	d, err := decodeMainData(strings.NewReader(raw), MaxTorrents)
+	// Decoded as it arrives: a full list for thousands of torrents is tens
+	// of MiB, which buffering would hold several times over.
+	var d *mainDelta
+	err := c.call(ctx, http.MethodGet, "/api/v2/sync/maindata?rid="+strconv.FormatInt(rid, 10), nil, bodySink(func(r io.Reader) (err error) {
+		if d, err = decodeMainData(r, MaxTorrents); err != nil {
+			return fmt.Errorf("qbittorrent: sync/maindata: %w", err)
+		}
+		return nil
+	}))
 	if err != nil {
-		return nil, fmt.Errorf("qbittorrent: sync/maindata: %w", err)
+		return nil, err
 	}
 	next, err := c.sync.apply(d, rid == 0)
 	if err != nil {
@@ -650,10 +698,17 @@ func decodeMainData(r io.Reader, maxEntries int) (*mainDelta, error) {
 	if err := expectDelim(dec, '}'); err != nil {
 		return nil, err
 	}
-	if _, err := dec.Token(); err != io.EOF { // a prefix followed by anything else is not a response
+	// A prefix followed by anything else is not a response. A read that
+	// fails here is reported as what it is: the size cap can be crossed by
+	// whitespace after the closing brace (fred review on PR 260).
+	switch _, err := dec.Token(); err {
+	case io.EOF:
+		return d, nil
+	case nil:
 		return nil, fmt.Errorf("trailing data after the sync object")
+	default:
+		return nil, err
 	}
-	return d, nil
 }
 
 func decodeTorrentEntries(dec *json.Decoder, maxEntries int) (map[string]json.RawMessage, error) {
@@ -720,7 +775,7 @@ func decodeRemoved(dec *json.Decoder, maxEntries int) ([]string, error) {
 // Bounds on what one retained entry may hold, in runes (at most four
 // bytes each), so the view's memory is bounded by MaxTorrents times a few
 // KiB however large the strings in individual responses are (each
-// response is itself capped at maxBody, but deltas accumulate). They are
+// response is itself capped at maxSyncBody, but deltas accumulate). They are
 // the limits the dashboard displays anyway. Hash keys over the bound are
 // refused as malformed (a v1 hash is 40 hex characters, a v2 hash 64); the
 // other strings are clipped.
