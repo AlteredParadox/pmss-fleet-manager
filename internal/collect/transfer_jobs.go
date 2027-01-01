@@ -84,6 +84,9 @@ type TransferProgress struct {
 	Files   int    `json:"files,omitempty"`
 	ToCheck int    `json:"to_check,omitempty"`
 	Total   int    `json:"total,omitempty"`
+	// decimal: the line is rsync 3.5.2's or later, whose rate is in
+	// powers of 1000 (parseRate).
+	decimal bool
 }
 
 // TransferView is a transfer for the UI.
@@ -198,19 +201,26 @@ func parseXferStatus(s string) xferLive {
 
 var noSpaceRe = regexp.MustCompile(`(?i)no space left|quota exceeded`)
 
-var progressRe = regexp.MustCompile(`^([\d,]+)\s+(\d+)%\s+(\S+/s)\s+(\d+:\d\d:\d\d)(?:\s+\(xfr#(\d+), (?:ir|to)-chk=(\d+)/(\d+)\))?`)
+// progressRe reads rsync's --info=progress2 line in both its shapes. Up to
+// 3.5.0 it is "  3,145,733 100%  445.12MB/s    0:00:00 (xfr#2, to-chk=0/5)";
+// 3.5.2 labels the byte count with a B and writes the rate to three
+// significant digits, "  3,145,733B  99%    445MB/s    0:00:00 (xfr#2,
+// to-chk=0/5)" (observed, and progress.c of that release); 3.5.3 shows the
+// time as ??:??:?? while data remains and nothing is moving (its NEWS and
+// progress.c).
+var progressRe = regexp.MustCompile(`^([\d,]+)(B?)\s+(\d+)%\s+(\S+/s)\s+(\d+:\d\d:\d\d|\?\?:\?\?:\?\?)(?:\s+\(xfr#(\d+), (?:ir|to)-chk=(\d+)/(\d+)\))?`)
 
 func parseProgress(s string) *TransferProgress {
 	m := progressRe.FindStringSubmatch(strings.TrimSpace(s))
 	if m == nil {
 		return nil
 	}
-	p := &TransferProgress{Rate: m[3], Time: m[4]}
+	p := &TransferProgress{Rate: m[4], Time: m[5], decimal: m[2] != ""}
 	p.Bytes, _ = strconv.ParseInt(strings.ReplaceAll(m[1], ",", ""), 10, 64)
-	p.Pct, _ = strconv.Atoi(m[2])
-	p.Files, _ = strconv.Atoi(m[5])
-	p.ToCheck, _ = strconv.Atoi(m[6])
-	p.Total, _ = strconv.Atoi(m[7])
+	p.Pct, _ = strconv.Atoi(m[3])
+	p.Files, _ = strconv.Atoi(m[6])
+	p.ToCheck, _ = strconv.Atoi(m[7])
+	p.Total, _ = strconv.Atoi(m[8])
 	return p
 }
 
@@ -240,7 +250,7 @@ func xferProgress(l xferLive) *TransferProgress {
 		agg.ToCheck += p.ToCheck
 		agg.Total += p.Total
 		weighted += share * int64(p.Pct) // a petabyte share times 100 still fits
-		rate += parseRate(p.Rate)
+		rate += parseRate(p.Rate, p.decimal)
 		if hmsSeconds(p.Time) > hmsSeconds(agg.Time) {
 			agg.Time = p.Time
 		}
@@ -256,17 +266,26 @@ func xferProgress(l xferLive) *TransferProgress {
 	return &agg
 }
 
-var rateRe = regexp.MustCompile(`^(\d+(?:\.\d+)?)(kB|MB|GB|TB)/s$`)
+var rateRe = regexp.MustCompile(`^(\d+(?:\.\d+)?)([kKMGTPE]?)B/s$`)
 
-// parseRate reads rsync's progress rate (kB/s to TB/s, powers of 1024)
-// as bytes per second; 0 for anything else.
-func parseRate(s string) float64 {
+// parseRate reads rsync's progress rate as bytes per second; 0 for
+// anything else. Up to 3.5.0 the units are kB/s to GB/s in powers of 1024;
+// from 3.5.2 (decimal) they are B/s, then KB/s and up in powers of 1000.
+// MB/s and GB/s are written by both, so the line's shape decides.
+func parseRate(s string, decimal bool) float64 {
 	m := rateRe.FindStringSubmatch(s)
 	if m == nil {
 		return 0
 	}
 	v, _ := strconv.ParseFloat(m[1], 64)
-	return v * map[string]float64{"kB": 1 << 10, "MB": 1 << 20, "GB": 1 << 30, "TB": 1 << 40}[m[2]]
+	base := 1024.0
+	if decimal {
+		base = 1000
+	}
+	for i := strings.Index(" KMGTPE", strings.ToUpper(m[2])); i > 0; i-- {
+		v *= base
+	}
+	return v
 }
 
 // fmtRate writes a rate as rsync does.

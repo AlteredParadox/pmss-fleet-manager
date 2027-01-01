@@ -46,7 +46,34 @@ func TestParseXferStatus(t *testing.T) {
 	if parseProgress("") != nil || parseProgress("sending incremental file list") != nil {
 		t.Error("non-progress text parsed")
 	}
-	if p := parseProgress("     93,487,104   8%   25.84MB/s    0:00:37"); p == nil || p.Pct != 8 || p.Files != 0 {
+	if p := parseProgress("     93,487,104   8%   25.84MB/s    0:00:37"); p == nil || p.Pct != 8 || p.Files != 0 || p.decimal {
+		t.Errorf("%+v", p)
+	}
+}
+
+// rsync 3.5.2 labels the byte count with a B and writes the rate to three
+// significant digits in powers of 1000; 3.5.3 shows ??:??:?? for the time
+// while nothing is moving. The lines are that release's own output.
+func TestParseProgressRsync352(t *testing.T) {
+	p := parseProgress("      3,145,733B  99%    445MB/s    0:00:00 (xfr#2, to-chk=0/5)")
+	if p == nil || p.Bytes != 3145733 || p.Pct != 99 || p.Rate != "445MB/s" || p.Time != "0:00:00" || p.Files != 2 || p.ToCheck != 0 || p.Total != 5 || !p.decimal {
+		t.Fatalf("%+v", p)
+	}
+	if p := parseProgress("        163,840B  40%    121KB/s    0:00:01  "); p == nil || p.Bytes != 163840 || p.Pct != 40 || p.Rate != "121KB/s" || p.Files != 0 {
+		t.Errorf("%+v", p)
+	}
+	if p := parseProgress("              0B   0%      0B/s    0:00:00 (xfr#0, to-chk=0/3)"); p == nil || p.Bytes != 0 || p.Rate != "0B/s" || p.Total != 3 {
+		t.Errorf("%+v", p)
+	}
+	if p := parseProgress("         32,768B   1%      0B/s   ??:??:??"); p == nil || p.Bytes != 32768 || p.Time != "??:??:??" {
+		t.Errorf("%+v", p)
+	}
+	// Streams add up whichever rsync wrote the lines: 94.0 kB/s and
+	// 1.50 MB/s in powers of 1000 are 1,594,000 B/s.
+	l := parseXferStatus("STARTED\nPIDFILE\nALIVE\nplan=100 100\n" +
+		"sprogress=0      50B  50%   94.0KB/s    0:00:10 (xfr#1, to-chk=1/2)\n" +
+		"sprogress=1      100B 100%   1.50MB/s   ??:??:?? (xfr#2, to-chk=0/2)\n")
+	if p := xferProgress(l); p == nil || p.Bytes != 150 || p.Pct != 75 || p.Files != 3 || p.Rate != "1.52MB/s" || p.Time != "0:00:10" {
 		t.Errorf("%+v", p)
 	}
 }
@@ -80,8 +107,13 @@ func TestXferProgressStreams(t *testing.T) {
 		t.Errorf("folders-only plan: %+v", p)
 	}
 	for in, want := range map[string]float64{"1.50GB/s": 1.5 * (1 << 30), "2.00kB/s": 2048, "3MB/s": 3 << 20, "fast": 0, "1.0 MB/s": 0} {
-		if got := parseRate(in); got != want {
+		if got := parseRate(in, false); got != want {
 			t.Errorf("parseRate(%q) = %v", in, got)
+		}
+	}
+	for in, want := range map[string]float64{"0B/s": 0, "999B/s": 999, "94.0KB/s": 94000, "445MB/s": 445e6, "1.50GB/s": 1.5e9, "2.00TB/s": 2e12, ">MAX B/s": 0} {
+		if got := parseRate(in, true); got != want {
+			t.Errorf("parseRate(%q) in powers of 1000 = %v", in, got)
 		}
 	}
 	if fmtRate(1.5*(1<<30)) != "1.50GB/s" || fmtRate(100) != "0.10kB/s" || hmsSeconds("1:02:03") != 3723 || hmsSeconds("x") != -1 {
