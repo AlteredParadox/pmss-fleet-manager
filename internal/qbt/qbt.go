@@ -330,8 +330,12 @@ const maxBody = 16 << 20
 // #259), so MaxTorrents of them come to about 40 MiB; the rest is headroom
 // for long names, paths and tracker lists. The response is decoded while it
 // arrives and never held whole: what a poller keeps of it is the torrent
-// entries, and only until they are merged into the view. Every poller may
-// be reading one of these at once.
+// entries, and only until they are merged into the view: 18 MiB at the
+// peak for a 14.5 MiB list. Every poller may be reading one of these at
+// once. The cap bounds the bytes, not their shape: one JSON value as large
+// as the cap is buffered whole by the decoder, which grows by doubling, and
+// then copied, about four times the cap (256 MiB measured) for that one
+// request. Only a broken or hostile WebUI answers like that.
 const maxSyncBody = 64 << 20
 
 // bodySink consumes a response body as a stream.
