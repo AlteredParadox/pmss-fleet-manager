@@ -1422,7 +1422,7 @@ These are the design decisions that came out of it.
   answers with a single value as large as the cap, which only a broken or
   compromised client would, costs about four times the cap for that one
   request (256 MiB measured), per box and until the request ends. The Docker container list is bounded
-  by that body cap and a container count, not per container (names,
+  by its own 16 MiB response cap and a container count, not per container (names,
   ports): only your own account's daemon writes it, and the cap keeps it
   finite; the alerts it feeds are capped per box (above), and resolved
   alerts are kept 30 days and at most 500 per box.
