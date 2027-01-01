@@ -30,6 +30,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 	"unicode/utf8"
 	"unsafe"
@@ -165,6 +166,22 @@ func TestOversizeResponse(t *testing.T) {
 	extra = 0
 	if _, err := c.MainData(context.Background()); err != nil {
 		t.Fatalf("after an oversize response: %v", err)
+	}
+}
+
+// The cap is reported as the cap wherever the read crosses it, also in
+// whitespace after the closing brace, and not as trailing data; a real
+// extra token still is (fred review on PR 260).
+func TestSyncCapAfterTheObject(t *testing.T) {
+	_, err := decodeMainData(&capReader{r: iotest.OneByteReader(strings.NewReader("{} ")), left: 2}, MaxTorrents)
+	if !errors.Is(err, errSyncTooLarge) {
+		t.Fatalf("want the size error, got %v", err)
+	}
+	if d, err := decodeMainData(&capReader{r: iotest.OneByteReader(strings.NewReader(`{"rid":3} `)), left: 10}, MaxTorrents); err != nil || d.rid != 3 {
+		t.Fatalf("a body of exactly the cap: %+v %v", d, err)
+	}
+	if _, err := decodeMainData(strings.NewReader(`{} {}`), MaxTorrents); err == nil || !strings.Contains(err.Error(), "trailing data") {
+		t.Fatalf("want trailing data, got %v", err)
 	}
 }
 

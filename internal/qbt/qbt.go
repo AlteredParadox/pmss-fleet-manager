@@ -694,10 +694,17 @@ func decodeMainData(r io.Reader, maxEntries int) (*mainDelta, error) {
 	if err := expectDelim(dec, '}'); err != nil {
 		return nil, err
 	}
-	if _, err := dec.Token(); err != io.EOF { // a prefix followed by anything else is not a response
+	// A prefix followed by anything else is not a response. A read that
+	// fails here is reported as what it is: the size cap can be crossed by
+	// whitespace after the closing brace (fred review on PR 260).
+	switch _, err := dec.Token(); err {
+	case io.EOF:
+		return d, nil
+	case nil:
 		return nil, fmt.Errorf("trailing data after the sync object")
+	default:
+		return nil, err
 	}
-	return d, nil
 }
 
 func decodeTorrentEntries(dec *json.Decoder, maxEntries int) (map[string]json.RawMessage, error) {
